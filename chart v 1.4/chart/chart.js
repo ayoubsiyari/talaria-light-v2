@@ -899,6 +899,7 @@ function _talariaInstallMcDiagReporter() {
 class Chart {
     constructor(canvasElement = null, svgElement = null, options = {}) {
         installChartContextMenuCapture();
+        options = options && typeof options === 'object' ? options : {};
         // Support both main chart and panel instances
         if (canvasElement) {
             this.canvas = canvasElement;
@@ -911,6 +912,17 @@ class Chart {
         if (options.panelIndex !== undefined) {
             this.panelIndex = options.panelIndex;
         }
+        // In-process multichart peer (same document as host tile A).
+        this._multichartInProc = !!(options.multichartInProc || options.inProc);
+        this._multichartPanelId = options.panelId != null
+            ? String(options.panelId)
+            : (options.multichartPanelId != null ? String(options.multichartPanelId) : null);
+        this._hostChart = options.hostChart || null;
+        this._destroyed = false;
+        this._rafRunning = false;
+        // Peer panels use demand-driven RAF (no perpetual idle loop).
+        this._useDemandRaf = !!(this.isPanel || this._multichartInProc);
+        this._boundListeners = [];
         
         if (!this.canvas) {
             console.error('❌ Canvas element not found!');
@@ -1395,7 +1407,24 @@ class Chart {
 	        this._animateBound = this.animate.bind(this);
 	        
 	        this.init();
-	        this.animate(); // Start the animation loop
+	        if (this._useDemandRaf) {
+	            // Peer / panel charts: kick one frame now; further frames via scheduleRender.
+	            this._rafRunning = true;
+	            requestAnimationFrame(this._animateBound);
+	        } else {
+	            this.animate(); // Host: perpetual animation loop
+	        }
+	        try {
+	            if (typeof window !== 'undefined') {
+	                if (!window.__talariaCharts) window.__talariaCharts = new Map();
+	                const regId = this._multichartPanelId
+	                    || (this.isPanel ? ('panel-' + (this.panelIndex != null ? this.panelIndex : 'x')) : 'A');
+	                window.__talariaCharts.set(regId, this);
+	                if (!this.isPanel && !this._multichartInProc) {
+	                    window.__talariaHostChart = this;
+	                }
+	            }
+	        } catch (_reg) { /* ignore */ }
 	    }
 	
 	    init() {
@@ -2578,10 +2607,18 @@ class Chart {
     }
 
     _isMultichartEmbedPanel() {
+        // True for legacy iframe embeds AND same-document in-proc peer panels.
+        // Callers that need host memory / mirror paths treat both as "peer of A".
+        if (this._multichartInProc) return true;
         try {
             return typeof document !== 'undefined'
                 && document.documentElement.classList.contains('multichart-embed');
         } catch (_e) { return false; }
+    }
+
+    /** True when this Chart is a same-document multichart peer (not an iframe). */
+    _isMultichartInProcPanel() {
+        return !!this._multichartInProc;
     }
 
     _ensureMcDiag() {
@@ -3372,8 +3409,10 @@ class Chart {
         if (this._multichartFinerSamePairPanelSelfOwns()) return false;
         let parent = null;
         try {
-            if (!window.parent || window.parent === window) return false;
-            parent = window.parent.chart;
+            parent = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
+                : null;
+            if (!parent) return false;
         } catch (_e) {
             return false;
         }
@@ -3501,7 +3540,9 @@ class Chart {
             // master, else this panel's own. READ-ONLY — never mutate the host master.
             let master = null;
             try {
-                const parent = (window.parent && window.parent !== window) ? window.parent.chart : null;
+                const parent = (typeof this._multichartGetHostChart === 'function')
+                    ? this._multichartGetHostChart()
+                    : null;
                 const prs = parent && parent.replaySystem;
                 if (parent && String(parent.currentFileId || '') === String(this.currentFileId || '')
                     && prs && Array.isArray(prs.fullRawData) && prs.fullRawData.length > 1) {
@@ -3942,7 +3983,8 @@ class Chart {
     _multichartSamePairAsHost(targetFileId) {
         if (!this._isMultichartEmbedPanel()) return false;
         try {
-            const pf = window.parent?.chart?.currentFileId;
+            const host = this._multichartGetHostChart();
+            const pf = host && host.currentFileId;
             const fid = targetFileId != null ? String(targetFileId) : String(this.currentFileId || '');
             return pf != null && fid !== '' && String(pf) === fid;
         } catch (_e) {
@@ -3952,8 +3994,20 @@ class Chart {
 
     _multichartGetHostChart() {
         try {
+            if (this._hostChart) return this._hostChart;
+            if (typeof window !== 'undefined' && window.__talariaHostChart) {
+                return window.__talariaHostChart;
+            }
+            // Same-document in-proc peer: host is the main window.chart.
+            if (this._multichartInProc) {
+                const host = (typeof window !== 'undefined') ? window.chart : null;
+                return (host && host !== this) ? host : null;
+            }
             if (!this._isMultichartEmbedPanel()) return null;
-            if (!window.parent || window.parent === window) return null;
+            if (!window.parent || window.parent === window) {
+                const host = (typeof window !== 'undefined') ? window.chart : null;
+                return (host && host !== this) ? host : null;
+            }
             return window.parent.chart || null;
         } catch (_e) {
             return null;
@@ -4681,8 +4735,10 @@ class Chart {
         if (!this._multichartSamePairAsHost(this.currentFileId)) return false;
         let parent = null;
         try {
-            if (!window.parent || window.parent === window) return false;
-            parent = window.parent.chart;
+            parent = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
+                : null;
+            if (!parent) return false;
         } catch (_e) {
             return false;
         }
@@ -4892,8 +4948,10 @@ class Chart {
         }
         let parent = null;
         try {
-            if (!window.parent || window.parent === window) return false;
-            parent = window.parent.chart;
+            parent = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
+                : null;
+            if (!parent) return false;
         } catch (_e) {
             return false;
         }
@@ -4912,8 +4970,10 @@ class Chart {
         if (this._isIndependentMultichartPair()) return;
         let parent = null;
         try {
-            if (!window.parent || window.parent === window) return;
-            parent = window.parent.chart;
+            parent = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
+                : null;
+            if (!parent) return;
         } catch (_e) {
             return;
         }
@@ -4955,8 +5015,8 @@ class Chart {
         try {
             if (!this._multichartSamePairAsHost(targetFileId)) return null;
             if (this._multichartFinerSamePairPanelSelfOwns({ fileId: targetFileId })) return null;
-            const parent = (typeof window !== 'undefined' && window.parent && window.parent !== window)
-                ? window.parent.chart
+            const parent = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
                 : null;
             if (!parent) return null;
 
@@ -5032,8 +5092,9 @@ class Chart {
             const fid = String(fileId || '').trim();
             const readHost = () => {
                 try {
-                    if (!window.parent || window.parent === window) return null;
-                    return window.parent.chart || null;
+                    return (typeof this._multichartGetHostChart === 'function')
+                        ? this._multichartGetHostChart()
+                        : null;
                 } catch (_e) {
                     return null;
                 }
@@ -5091,8 +5152,8 @@ class Chart {
     _takeParentMemorySmartWindow(targetFileId, displayTf) {
         try {
             if (!this._isMultichartEmbedPanel()) return null;
-            const parent = (typeof window !== 'undefined' && window.parent && window.parent !== window)
-                ? window.parent.chart
+            const parent = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
                 : null;
             if (!parent) return null;
 
@@ -5753,8 +5814,11 @@ class Chart {
     _readParentReplayTimestampForMultichart() {
         try {
             if (!this._isMultichartEmbedPanel()) return NaN;
-            if (!window.parent || window.parent === window) return NaN;
-            const pr = window.parent.chart?.replaySystem;
+            const _hostPh = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
+                : null;
+            if (!_hostPh) return NaN;
+            const pr = _hostPh.replaySystem;
             if (!pr?.isActive) return NaN;
             const ts = Number(pr.replayTimestamp);
             return Number.isFinite(ts) ? ts : NaN;
@@ -5813,8 +5877,11 @@ class Chart {
     _shouldAnchorPairSwitchToHostPlayhead(targetFileId) {
         if (!this._isMultichartEmbedPanel()) return false;
         try {
-            if (!window.parent || window.parent === window) return false;
-            const hostFid = window.parent.chart?.currentFileId;
+            const _hostInd = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
+                : null;
+            if (!_hostInd) return false;
+            const hostFid = _hostInd.currentFileId;
             if (hostFid == null || hostFid === '') return false;
             return String(hostFid) !== String(targetFileId);
         } catch (_e) {
@@ -6511,8 +6578,10 @@ class Chart {
         const replay = this.replaySystem;
         if (!replay?.isActive) return false;
         try {
-            if (!window.parent || window.parent === window) return false;
-            const parent = window.parent.chart;
+            const parent = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
+                : null;
+            if (!parent) return false;
             const prs = parent && parent.replaySystem;
             const parentMaster = prs && Array.isArray(prs.fullRawData) ? prs.fullRawData : null;
             if (!parentMaster || parentMaster.length === 0) return false;
@@ -6596,7 +6665,9 @@ class Chart {
                 );
                 if (inFastPan && this._multichartViewportMirroredWithHost) {
                     try {
-                        const parent = window.parent.chart;
+                        const parent = (typeof this._multichartGetHostChart === 'function')
+                            ? this._multichartGetHostChart()
+                            : null;
                         if (parent) {
                             const pTf = String(parent.currentTimeframe || '').toLowerCase().trim();
                             const myTf = String(this.currentTimeframe || '').toLowerCase().trim();
@@ -6673,8 +6744,10 @@ class Chart {
         const ts = Number(targetTs);
         if (!Number.isFinite(ts)) return false;
         try {
-            if (!window.parent || window.parent === window) return false;
-            const parent = window.parent.chart;
+            const parent = (typeof this._multichartGetHostChart === 'function')
+                ? this._multichartGetHostChart()
+                : null;
+            if (!parent) return false;
             const prs = parent && parent.replaySystem;
             const master = prs && Array.isArray(prs.fullRawData) ? prs.fullRawData : null;
             if (!master || master.length === 0) return false;
@@ -18832,8 +18905,14 @@ class Chart {
 	            });
 	        }
 	        
-	        this.render();
-	        this.renderPending = false;
+	        // During coverage hold, only update buffer size — don't paint each
+	        // intermediate layout/history chunk (TAL-01455 candle-by-candle).
+	        if (!(this._isPaintHoldActive && this._isPaintHoldActive()) || this._forceRevealRender) {
+	            this.render();
+	            this.renderPending = false;
+	        } else {
+	            this.renderPending = false;
+	        }
 	        if (typeof this._syncDomAxisCursorZones === 'function') {
 	            this._syncDomAxisCursorZones();
 	        }
@@ -19517,7 +19596,9 @@ class Chart {
         if (this._isMultichartEmbedPanel && this._isMultichartEmbedPanel()
             && !(typeof window !== 'undefined' && window.__TALARIA_MC_DISABLE_PANEL_HOSTSWITCH_QUIET)) {
             try {
-                const _pcQ = (typeof window !== 'undefined' && window.parent) ? window.parent.chart : null;
+                const _pcQ = (typeof this._multichartGetHostChart === 'function')
+                    ? this._multichartGetHostChart()
+                    : null;
                 if (_pcQ && (_pcQ._timeframeSwitching || _pcQ._switchingToTimeframe || _pcQ._pairSwitchLoading)) {
                     return;
                 }
@@ -23643,22 +23724,24 @@ class Chart {
     }
 
     /**
-     * Should a TF switch keep the freeze + 3-dot loader up (TradingView-style)
+     * Should a TF switch / first paint keep the freeze + loader up (TradingView-style)
      * until the viewport is filled, instead of revealing a half-built chart that
-     * then backfills candle-by-candle? Only for multichart embed panels — the
-     * single main chart already commits its full viewport window in one shot.
+     * then backfills candle-by-candle? Applies to host + in-proc peers.
+     * Kill-switch: window.__TALARIA_DISABLE_TF_REVEAL_HOLD = true
      */
     _shouldHoldTfReveal() {
         try {
             if (typeof window !== 'undefined' && window.__TALARIA_DISABLE_TF_REVEAL_HOLD) return false;
-            if (typeof this._isMultichartEmbedPanel !== 'function' || !this._isMultichartEmbedPanel()) {
-                return false;
-            }
             if (this._viewportLeftFullyCovered()) return false;
             return this._moreHistoryLeftAvailable();
         } catch (_e) {
             return false;
         }
+    }
+
+    /** True while we are holding reveal to avoid candle-by-candle thrash. */
+    _isPaintHoldActive() {
+        return !!(this._tfRevealHold || this._firstPaintHold);
     }
 
     /** Cancel any in-flight TF reveal hold (timers + polling RAF). Idempotent. */
@@ -23675,6 +23758,9 @@ class Chart {
      * backfills the new timeframe, then reveal the COMPLETE chart in one step.
      * Reveals as soon as the viewport left edge is covered, when there is no more
      * history to pull, or after a hard timeout so it can never hang.
+     *
+     * While active, intermediate scheduleRender/render from bar commits are
+     * suppressed so candles do not trickle in wave-by-wave (TAL-01455).
      */
     _holdTfRevealUntilCovered() {
         this._clearTfRevealHold();
@@ -23693,10 +23779,15 @@ class Chart {
             this._clearTfRevealHold();
             try { this._hideTimeframeLoadingIndicator(); } catch (_e) { /* ignore */ }
             try { this._hideChartCenterLoadingDots(); } catch (_e) { /* ignore */ }
+            // One-shot reveal paint (bypass hold suppress).
+            this._forceRevealRender = true;
             try { if (typeof this.render === 'function') this.render(); } catch (_e) { /* ignore */ }
+            finally { this._forceRevealRender = false; }
             const raf = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
             raf(() => {
+                this._forceRevealRender = true;
                 try { if (typeof this.render === 'function') this.render(); } catch (_e) { /* ignore */ }
+                finally { this._forceRevealRender = false; }
                 try { this._removeFreezeOverlay(); } catch (_e) { /* ignore */ }
             });
         };
@@ -23707,8 +23798,15 @@ class Chart {
             const noMore = !this._moreHistoryLeftAvailable();
             const timedOut = (Date.now() - startedAt) > MAX_HOLD_MS;
             if (covered || noMore || timedOut) { finish(); return; }
-            // More history IS available and we're not covered yet — push the fetch.
+            // More history IS available and we're not covered yet — push the fetch
+            // WITHOUT painting each chunk (render is suppressed while hold is active).
             try { this.checkViewportLoadMore('backward', true); } catch (_e) { /* ignore */ }
+            // Also drive the dedicated TF fill loop so same-pair host mirror runs.
+            try {
+                if (typeof this._fillViewportHistoryAfterTfSwitch === 'function') {
+                    this._fillViewportHistoryAfterTfSwitch(0);
+                }
+            } catch (_e) { /* ignore */ }
             hold.timer = setTimeout(() => {
                 if (this._tfRevealHold !== hold) return;
                 const raf = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
@@ -23718,6 +23816,74 @@ class Chart {
 
         const raf0 = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
         hold.raf = raf0(tick);
+    }
+
+    /**
+     * First-paint hold for multichart peer / cold load: same coverage gate as TF
+     * reveal, without requiring an active timeframe-switch freeze overlay.
+     * Resolves when covered / no more left history / timeout.
+     * @returns {Promise<void>}
+     */
+    holdFirstPaintUntilCovered(maxMs = 4500) {
+        return new Promise((resolve) => {
+            try {
+                if (typeof window !== 'undefined' && window.__TALARIA_DISABLE_TF_REVEAL_HOLD) {
+                    resolve();
+                    return;
+                }
+            } catch (_) {}
+            if (this._viewportLeftFullyCovered() || !this._moreHistoryLeftAvailable()) {
+                resolve();
+                return;
+            }
+            const startedAt = Date.now();
+            const POLL_MS = 90;
+            const hold = { timer: null, raf: null, done: false };
+            this._firstPaintHold = hold;
+            const finish = () => {
+                if (hold.done) return;
+                hold.done = true;
+                try { if (hold.timer) clearTimeout(hold.timer); } catch (_) {}
+                try {
+                    if (hold.raf && typeof cancelAnimationFrame === 'function') {
+                        cancelAnimationFrame(hold.raf);
+                    }
+                } catch (_) {}
+                if (this._firstPaintHold === hold) this._firstPaintHold = null;
+                this._forceRevealRender = true;
+                try {
+                    if (typeof this.resize === 'function') this.resize();
+                    if (typeof this.render === 'function') this.render();
+                } catch (_) {}
+                finally { this._forceRevealRender = false; }
+                resolve();
+            };
+            const tick = () => {
+                if (hold.done || this._firstPaintHold !== hold) return;
+                if (this._viewportLeftFullyCovered()
+                    || !this._moreHistoryLeftAvailable()
+                    || (Date.now() - startedAt) > maxMs) {
+                    finish();
+                    return;
+                }
+                try { this.checkViewportLoadMore('backward', true); } catch (_) {}
+                try {
+                    if (typeof this._fillViewportHistoryAfterTfSwitch === 'function') {
+                        this._fillViewportHistoryAfterTfSwitch(0);
+                    }
+                } catch (_) {}
+                hold.timer = setTimeout(() => {
+                    const raf = (typeof requestAnimationFrame === 'function')
+                        ? requestAnimationFrame
+                        : (cb) => setTimeout(cb, 16);
+                    hold.raf = raf(tick);
+                }, POLL_MS);
+            };
+            const raf0 = (typeof requestAnimationFrame === 'function')
+                ? requestAnimationFrame
+                : (cb) => setTimeout(cb, 16);
+            hold.raf = raf0(tick);
+        });
     }
 
     /**
@@ -28426,6 +28592,9 @@ class Chart {
     }
 
     scheduleRender() {
+        if (this._destroyed) return;
+        // TAL-01455: while holding first/TF reveal for coverage, swallow chunk paints.
+        if (this._isPaintHoldActive() && !this._forceRevealRender) return;
         if (this._isAxisZoomDragging()) {
             this._scheduleAxisZoomRender();
             return;
@@ -28455,6 +28624,86 @@ class Chart {
             return;
         }
         this.renderPending = true;
+        if (this._useDemandRaf && !this._rafRunning) {
+            this._rafRunning = true;
+            requestAnimationFrame(this._animateBound);
+        }
+    }
+
+    /**
+     * Tear down a Chart instance (in-proc multichart peers on layout shrink).
+     * Cancels RAF, drops listeners/menus, clears large bar arrays, unregisters.
+     */
+    destroy() {
+        if (this._destroyed) return;
+        this._destroyed = true;
+        this._rafRunning = false;
+        this.renderPending = false;
+        try {
+            if (this._viewportRefreshRaf) {
+                cancelAnimationFrame(this._viewportRefreshRaf);
+                this._viewportRefreshRaf = 0;
+            }
+        } catch (_) {}
+        try {
+            if (this._handleViewportRefresh) {
+                window.removeEventListener('resize', this._handleViewportRefresh);
+                window.removeEventListener('focus', this._handleViewportRefresh);
+                window.removeEventListener('pageshow', this._handleViewportRefresh);
+            }
+            if (this._handleVisibilityRefresh) {
+                document.removeEventListener('visibilitychange', this._handleVisibilityRefresh);
+            }
+        } catch (_) {}
+        try {
+            if (this._v9TimeSyncTimer) {
+                clearInterval(this._v9TimeSyncTimer);
+                this._v9TimeSyncTimer = null;
+            }
+        } catch (_) {}
+        try {
+            if (this.contextMenu && typeof this.contextMenu.remove === 'function') {
+                this.contextMenu.remove();
+            }
+        } catch (_) {}
+        try {
+            if (Array.isArray(this._boundListeners)) {
+                for (const L of this._boundListeners) {
+                    if (!L || !L.target || !L.type || !L.fn) continue;
+                    L.target.removeEventListener(L.type, L.fn, L.options);
+                }
+                this._boundListeners = [];
+            }
+        } catch (_) {}
+        try {
+            if (typeof window !== 'undefined' && window.__talariaCharts instanceof Map) {
+                const regId = this._multichartPanelId
+                    || (this.isPanel ? ('panel-' + (this.panelIndex != null ? this.panelIndex : 'x')) : 'A');
+                if (window.__talariaCharts.get(regId) === this) {
+                    window.__talariaCharts.delete(regId);
+                }
+            }
+        } catch (_) {}
+        try {
+            this.rawData = [];
+            this.data = [];
+            this._panelFullRawData = null;
+            if (this.replaySystem) {
+                try {
+                    this.replaySystem.fullRawData = null;
+                    this.replaySystem.isActive = false;
+                    this.replaySystem.isPlaying = false;
+                } catch (_rs) { /* ignore */ }
+            }
+        } catch (_) {}
+        try {
+            if (this.ctx && this.canvas) {
+                this.ctx.clearRect(0, 0, this.canvas.width || 0, this.canvas.height || 0);
+            }
+        } catch (_) {}
+        this.canvas = null;
+        this.ctx = null;
+        this.svg = null;
     }
 
     /**
@@ -28662,8 +28911,11 @@ class Chart {
     }
     
     animate() {
-        requestAnimationFrame(this._animateBound);
-        
+        if (this._destroyed) {
+            this._rafRunning = false;
+            return;
+        }
+
         this.animateZoom();
 
         if (this.renderPending) {
@@ -28704,10 +28956,34 @@ class Chart {
             this.lastFpsUpdate = now;
             this.frameCount = 0;
         }
+
+        if (this._useDemandRaf) {
+            const needMore = !!(
+                this.renderPending
+                || (this.inertia && this.inertia.active)
+                || this._isWheelZoomBurst()
+                || (typeof this._panSyncBurstUntil === 'number'
+                    && performance.now() < this._panSyncBurstUntil)
+                || (this.replaySystem && this.replaySystem.isPlaying && !isEmbedPanel)
+            );
+            if (needMore) {
+                requestAnimationFrame(this._animateBound);
+            } else {
+                this._rafRunning = false;
+            }
+            return;
+        }
+
+        requestAnimationFrame(this._animateBound);
     }
 
     render() {
         this._mcDiag && this._mcDiag.renders++;
+        // TAL-01455: suppress intermediate paints while coverage hold is filling
+        // left history — one reveal paint happens when the hold finishes.
+        if (this._isPaintHoldActive() && !this._forceRevealRender) {
+            return;
+        }
         if (this.isLoading && !this._canBypassLoadingRenderFreeze()) {
             // Tab discard / slow load can wipe the canvas while isLoading is still true.
             // Paint a loading placeholder instead of leaving a blank white pane.
@@ -33615,7 +33891,9 @@ class Chart {
             && this._multichartSamePairAsHost(this.currentFileId);
         if (sameAsHost) {
             try {
-                if (window.parent && window.parent !== window) host = window.parent.chart;
+                host = (typeof this._multichartGetHostChart === 'function')
+                    ? this._multichartGetHostChart()
+                    : null;
             } catch (_e) { host = null; }
         }
 

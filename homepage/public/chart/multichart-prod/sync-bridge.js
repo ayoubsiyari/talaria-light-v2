@@ -1307,7 +1307,12 @@
             crosshairHidden: true,
         };
 
-        global.__multichartBridgeState = state;
+        // Only the primary (host / iframe singleton) bridge owns these globals.
+        // In-proc peers use skipMessageListener + directDeliver and must not
+        // clobber the host bridge's state / sync-apply pointer.
+        if (!opts.skipMessageListener) {
+            global.__multichartBridgeState = state;
+        }
 
         function isLocalPanDragActive() {
             return !!(chart.drag && chart.drag.active && chart.drag.type === 'pan');
@@ -2649,7 +2654,10 @@
 
         // Same-origin fast path: parent manager can call this synchronously during
         // panSync instead of postMessage (avoids one event-loop tick of lag).
-        global.__multichartSyncApply = applyInbound;
+        // Skip for in-proc peers — they are reached via chartEntry.directDeliver.
+        if (!opts.skipMessageListener) {
+            global.__multichartSyncApply = applyInbound;
+        }
         global.__MULTICHART_SYNC_BRIDGE_VERSION = '20260721b22';
 
         return {

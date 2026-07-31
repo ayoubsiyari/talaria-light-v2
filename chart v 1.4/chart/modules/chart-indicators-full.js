@@ -8478,12 +8478,69 @@
             || window.__TALARIA_DISABLE_M19_IND_PLAY_INCREMENTAL_STRICT_V1 !== true;
     }
 
+    /**
+     * P03/P05: during tick play, skip heavy sync-only O(N) scans and full
+     * lookback coherent bridges on mid-bar forming ticks (bar-boundary only).
+     * Kill-switch: window.__TALARIA_DISABLE_M19_PLAY_SYNCONLY_THROTTLE_V1 = true
+     */
+    function _m19PlaySyncOnlyThrottleEnabled() {
+        return typeof window === 'undefined'
+            || window.__TALARIA_DISABLE_M19_PLAY_SYNCONLY_THROTTLE_V1 !== true;
+    }
+
+    /**
+     * P06/P11: during play, throttle heavy overlay paints and skip cumulative
+     * VWAP/OBV/PSAR hot-path recomputes (full refresh on pause / bar commit).
+     * Kill-switch: window.__TALARIA_DISABLE_M19_PLAY_PAINT_LITE_V1 = true
+     */
+    function _m19PlayPaintLiteEnabled() {
+        return typeof window === 'undefined'
+            || window.__TALARIA_DISABLE_M19_PLAY_PAINT_LITE_V1 !== true;
+    }
+
+    var M19I_PLAY_HEAVY_OVERLAY_TYPES = [
+        'killzones', 'ictkz', 'talariafvg', 'talariaratiogap', 'talariaweeklymap',
+        'talariasmc', 'ictfvg', 'icteverything', 'sessionsplus', 'openingrange',
+        'ictliquidity', 'or'
+    ];
+
+    var M19I_PLAY_DEFER_CUMULATIVE_TYPES = ['vwap', 'obv', 'psar'];
+
+    function _m19iReplayPlayActive(chart) {
+        if (!chart) return false;
+        var rp = chart.replaySystem;
+        return !!(rp && rp.isActive
+            && (rp.isPlaying || chart._multichartPassivePlayActive === true));
+    }
+
+    /** True when heavy overlays should be redrawn this frame (bar advance / Nth frame / pause). */
+    function _m19ShouldDrawHeavyOverlays(chart) {
+        if (!_m19PlayPaintLiteEnabled() || !_m19iReplayPlayActive(chart)) return true;
+        var data = chart.data;
+        if (!Array.isArray(data) || !data.length) return true;
+        var last = data[data.length - 1] || {};
+        var fp = String(data.length) + '|' + String(last.t || '');
+        if (fp !== chart._m19PlayPaintBarFp) {
+            chart._m19PlayPaintBarFp = fp;
+            chart._m19PlayPaintHeavyFrame = 0;
+            return true;
+        }
+        chart._m19PlayPaintHeavyFrame = (chart._m19PlayPaintHeavyFrame || 0) + 1;
+        return (chart._m19PlayPaintHeavyFrame % 8) === 1;
+    }
+
     /** Single source for the sync-only (main-thread structural) indicator types. */
     var M19I_SYNC_ONLY_TYPES = [
         'cotnet', 'sessions', 'killzones', 'ictkz', 'sessionsplus', 'openingrange', 'or',
         'ictpd', 'ictasian', 'ictote', 'ictfvg', 'ictsesspd', 'ictliquidity', 'icteverything',
         'talariafvg', 'talariaratiogap', 'talariaweeklymap', 'talariasmc'
     ];
+
+    /**
+     * Sync-only types that already have incremental / tip-safe paths and may
+     * still run on forming mid-ticks when P03 throttle is ON.
+     */
+    var M19I_PLAY_TIP_SAFE_SYNCONLY = ['sessions', 'talariafvg', 'ictfvg'];
 
     /** Legacy worker-skip list (b57) — used verbatim when I-c is disabled. */
     var M19I_LEGACY_WORKER_SKIP = ['dema', 'tema', 'hma', 'supertrend', 'adr']
@@ -9613,14 +9670,31 @@
             ? ++chart._indicatorWorkerSeq
             : chart._indicatorWorkerSeq;
 
+        // P03: mid-bar forming ticks skip heavy sync-only O(N) scans
+        // (Ratio Gap / KZ / SMC / Weekly Map / ICT heavies). Bar commit and
+        // pause still run the full sync-only set. Tip-safe sessions/FVG keep
+        // their incremental paths on forming ticks.
+        var formingMidTick = false;
+        if (_m19PlaySyncOnlyThrottleEnabled()) {
+            var rp = chart.replaySystem;
+            var playActive = !!(rp && rp.isActive
+                && (rp.isPlaying || chart._multichartPassivePlayActive === true));
+            formingMidTick = playActive
+                && !!(rp && rp.animatingCandle && (rp.tickProgress || 0) > 0)
+                && (fromBarCount | 0) === totalLen;
+        }
+
         // 1) Sync-only structural overlays (I-b bounds the covered types via
         //    checkpoint/patch caches inside their calculators).
+        var syncOnlyTypesForPass = formingMidTick
+            ? M19I_PLAY_TIP_SAFE_SYNCONLY
+            : M19I_SYNC_ONLY_TYPES;
         var needsSyncOnly = chart.indicators.active.some(function(ind) {
-            return M19I_SYNC_ONLY_TYPES.indexOf(String(ind.type || '').toLowerCase()) >= 0;
+            return syncOnlyTypesForPass.indexOf(String(ind.type || '').toLowerCase()) >= 0;
         });
         if (needsSyncOnly) {
             try {
-                chart._recalcOnlyTypes = M19I_SYNC_ONLY_TYPES;
+                chart._recalcOnlyTypes = syncOnlyTypesForPass;
                 chart.recalculateIndicators();
             } catch (_) {}
             chart._recalcOnlyTypes = null;
@@ -9670,6 +9744,13 @@
                 return;
             }
             if (!_m19iIndicatorTailSafe(ind)) {
+                // P11: VWAP/OBV/PSAR stay off the play hot path; full refresh on
+                // pause / bar commit (needsFullAsync coalesced then).
+                if (_m19PlayPaintLiteEnabled()
+                    && formingMidTick
+                    && M19I_PLAY_DEFER_CUMULATIVE_TYPES.indexOf(indType) >= 0) {
+                    return;
+                }
                 // Cumulative/whole-history types must take a full worker pass.
                 needsFullAsync = true;
                 return;
@@ -9694,6 +9775,8 @@
         // The worker pass below still runs (compute gate / authoritative
         // convergence); its later commit merges the identical window, so it is
         // idempotent. Bridge-uncovered series are counted, never hidden.
+        // P05: mid-tick forming path uses a short tip window (not full lookback);
+        // full lookback bridge runs on bar commit / non-forming passes.
         if (coherent) {
             var ifStats = chart._m19ifStats || (chart._m19ifStats = {
                 bridgePasses: 0,
@@ -9704,8 +9787,14 @@
             });
             if (needsFullAsync) ifStats.fullAsyncFallbacks++;
             if (Object.keys(indicators).length > 0) {
+                var bridgeTailStart = tailStart;
+                var bridgeMergeFrom = mergeFrom;
+                if (formingMidTick) {
+                    bridgeTailStart = Math.max(0, totalLen - 32);
+                    bridgeMergeFrom = Math.max(0, totalLen - 2);
+                }
                 var bridgedAll = _m19ifApplyCoherentBridge(
-                    chart, indicators, tailStart, mergeFrom, totalLen
+                    chart, indicators, bridgeTailStart, bridgeMergeFrom, totalLen
                 );
                 if (bridgedAll && coverageComplete
                     && typeof chart._markIndicatorRecalcComplete === 'function') {
@@ -10692,6 +10781,53 @@
         const startIndex = Math.max(0, visibleStart - buffer);
         const endIndex = Math.min(this.data ? this.data.length : 0, visibleEnd + buffer);
 
+        // P06: during play, redraw KZ/FVG/SMC piles on bar advance or every N frames;
+        // between those frames blit the last heavy overlay snapshot so boxes don't vanish.
+        const drawHeavy = _m19ShouldDrawHeavyOverlays(this);
+        const paintLitePlay = _m19PlayPaintLiteEnabled() && _m19iReplayPlayActive(this);
+        if (paintLitePlay && !drawHeavy
+            && this._m19HeavyOverlayCanvas
+            && this._m19HeavyOverlayCssW > 0) {
+            try {
+                const prevSmooth = ctx.imageSmoothingEnabled;
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(this._m19HeavyOverlayCanvas, m.l, clipTop);
+                ctx.imageSmoothingEnabled = prevSmooth;
+            } catch (_blitErr) { /* ignore */ }
+        }
+
+        let heavyLayerCtx = null;
+        let heavyLayerPrevCtx = null;
+        if (paintLitePlay && drawHeavy) {
+            try {
+                const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+                const cssW = Math.max(1, (this.w - m.l) | 0);
+                const cssH = Math.max(1, (clipBottom - clipTop) | 0);
+                if (!this._m19HeavyOverlayCanvas) {
+                    this._m19HeavyOverlayCanvas = document.createElement('canvas');
+                }
+                const hc = this._m19HeavyOverlayCanvas;
+                const physW = Math.max(1, Math.round(cssW * dpr));
+                const physH = Math.max(1, Math.round(cssH * dpr));
+                if (hc.width !== physW || hc.height !== physH) {
+                    hc.width = physW;
+                    hc.height = physH;
+                }
+                this._m19HeavyOverlayCssW = cssW;
+                this._m19HeavyOverlayCssH = cssH;
+                heavyLayerCtx = hc.getContext('2d');
+                if (heavyLayerCtx) {
+                    heavyLayerCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                    heavyLayerCtx.clearRect(0, 0, cssW, cssH);
+                    // Draw heavies into offscreen with origin shifted so plot x matches.
+                    heavyLayerCtx.save();
+                    heavyLayerCtx.translate(-m.l, -clipTop);
+                }
+            } catch (_hcErr) {
+                heavyLayerCtx = null;
+            }
+        }
+
         // Draw each indicator
         for (let i = 0; i < this.indicators.active.length; i++) {
             const indicator = this.indicators.active[i];
@@ -10711,6 +10847,26 @@
             const lineDrawOpts = { plotOffset: plotOffset };
 
             const indType = String(indicator.type || '').toLowerCase();
+            const isHeavyOverlay = M19I_PLAY_HEAVY_OVERLAY_TYPES.indexOf(indType) >= 0
+                || indicator.isKillzones || indicator.isTalariaFvg || indicator.isTalariaRatioGap
+                || indicator.isTalariaWeeklyMap || indicator.isTalariaSimpleSmc
+                || indicator.isIctFvg || indicator.isIctEverything || indicator.isLiquidityEq;
+            if (paintLitePlay && isHeavyOverlay && !drawHeavy) {
+                continue;
+            }
+
+            // P11: skip VWAP/OBV/PSAR paint updates mid-tick during play (stale OK until pause).
+            if (paintLitePlay
+                && !drawHeavy
+                && M19I_PLAY_DEFER_CUMULATIVE_TYPES.indexOf(indType) >= 0) {
+                continue;
+            }
+
+            const drawHeavyToCache = paintLitePlay && drawHeavy && isHeavyOverlay && heavyLayerCtx;
+            if (drawHeavyToCache) {
+                heavyLayerPrevCtx = this.ctx;
+                this.ctx = heavyLayerCtx;
+            }
 
             // Draw based on type
             if (indicator.type === 'vwap') {
@@ -10830,6 +10986,21 @@
                     this._drawOverlayLineSelectionHandles(selSeries, startIndex, endIndex, indicator.style);
                 }
             }
+
+            if (drawHeavyToCache && heavyLayerPrevCtx) {
+                this.ctx = heavyLayerPrevCtx;
+                heavyLayerPrevCtx = null;
+            }
+        }
+
+        if (paintLitePlay && drawHeavy && heavyLayerCtx && this._m19HeavyOverlayCanvas) {
+            try {
+                heavyLayerCtx.restore();
+                const prevSmooth = ctx.imageSmoothingEnabled;
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(this._m19HeavyOverlayCanvas, m.l, clipTop);
+                ctx.imageSmoothingEnabled = prevSmooth;
+            } catch (_blitHeavy) { /* ignore */ }
         }
 
         for (let ri = 0; ri < this.indicators.active.length; ri++) {

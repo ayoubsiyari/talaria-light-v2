@@ -39,6 +39,26 @@ function _m19OrderReplayLiteEnabled() {
         || window.__TALARIA_DISABLE_M19_ORDER_REPLAY_LITE_V1 !== true;
 }
 
+/**
+ * M19 tick tip-mutate (P01): host forming-tick path mutates last raw/display bar
+ * in place instead of frd.slice + bumpDataVersion every tick.
+ * Kill-switch: window.__TALARIA_DISABLE_M19_TICK_TIP_MUTATE_V1 = true
+ */
+function _m19TickTipMutateEnabled() {
+    return typeof window === 'undefined'
+        || window.__TALARIA_DISABLE_M19_TICK_TIP_MUTATE_V1 !== true;
+}
+
+/**
+ * M19 peer lite play (P04/P09/P13): same-pair peers share host series by ref,
+ * skip peer order eval, indicators only on bar advance during play.
+ * Kill-switch: window.__TALARIA_DISABLE_M19_PEER_LITE_PLAY_V1 = true
+ */
+function _m19PeerLitePlayEnabled() {
+    return typeof window === 'undefined'
+        || window.__TALARIA_DISABLE_M19_PEER_LITE_PLAY_V1 !== true;
+}
+
 class ReplaySystem {
     constructor(chart) {
         this.chart = chart;
@@ -6249,14 +6269,119 @@ class ReplaySystem {
     }
     
     /**
+     * P01: mutate host/peer tip bars for a forming tick without frd.slice.
+     * Returns true when raw+display tip were updated in place (or tip-appended).
+     * @param {object} chart
+     * @param {{t:number,o:number,h:number,l:number,c:number,v?:number}} animatedCandle
+     * @returns {boolean}
+     */
+    _tipMutateFormingCandle(chart, animatedCandle) {
+        if (!chart || !animatedCandle) return false;
+        const formTs = Number(animatedCandle.t);
+        if (!Number.isFinite(formTs)) return false;
+        const raw = chart.rawData;
+        const data = chart.data;
+        if (!Array.isArray(raw) || !raw.length) return false;
+        if (!Array.isArray(data) || !data.length) return false;
+
+        const tip = {
+            t: formTs,
+            o: Number(animatedCandle.o),
+            h: Number(animatedCandle.h),
+            l: Number(animatedCandle.l),
+            c: Number(animatedCandle.c),
+            v: Number(animatedCandle.v) || 0,
+        };
+        if (![tip.o, tip.h, tip.l, tip.c].every(Number.isFinite)) return false;
+
+        const lastRaw = raw[raw.length - 1];
+        const lastRawT = Number(lastRaw && lastRaw.t);
+        if (!Number.isFinite(lastRawT)) return false;
+
+        if (Math.abs(lastRawT - formTs) < 1000) {
+            lastRaw.o = tip.o;
+            lastRaw.h = tip.h;
+            lastRaw.l = tip.l;
+            lastRaw.c = tip.c;
+            lastRaw.v = tip.v;
+        } else if (lastRawT < formTs) {
+            // First tick of a new forming raw bar — append tip once.
+            raw.push(tip);
+        } else {
+            return false;
+        }
+
+        const last = data[data.length - 1];
+        const lastT = Number(last && last.t);
+        const tf = String(chart.currentTimeframe || '').toLowerCase().trim();
+        const rawIsDisplay = tf === '1' || tf === '1m' || tf === 'm1';
+        if (Number.isFinite(lastT) && Math.abs(lastT - formTs) < 1000) {
+            last.o = tip.o;
+            last.h = tip.h;
+            last.l = tip.l;
+            last.c = tip.c;
+            last.v = tip.v;
+        } else if (rawIsDisplay && lastRawT < formTs) {
+            data.push({
+                t: tip.t, o: tip.o, h: tip.h, l: tip.l, c: tip.c, v: tip.v,
+            });
+        } else if (Number.isFinite(lastT) && lastT <= formTs) {
+            // Coarser display TF: fold forming 1m tip into the open display bar.
+            last.h = Math.max(Number(last.h), tip.h);
+            last.l = Math.min(Number(last.l), tip.l);
+            last.c = tip.c;
+            last.v = tip.v;
+        } else {
+            return false;
+        }
+
+        if (typeof chart.bumpReplayTipVersion === 'function') {
+            chart.bumpReplayTipVersion();
+        } else if (typeof chart.bumpDataVersion === 'function') {
+            chart.bumpDataVersion();
+        }
+        return true;
+    }
+
+    /**
      * Update chart display with the currently animating candle.
-     * Uses a cached slice to avoid copying fullRawData on every tick.
+     * P01: host tip-mutates in place (no frd.slice). P02: single indicator/order
+     * pass — either tip-owned here, or mirror-finish, never both.
      */
     updateChartWithAnimatedCandle() {
         if (!this.animatingCandle || !this.chart) return;
 
         const detail = this._buildMultichartReplayFrameDetail();
-        if (typeof this.applyMultichartMirrorFrame === 'function') {
+        let hostTipOwned = false;
+
+        if (_m19TickTipMutateEnabled() && detail && detail.animatedCandle) {
+            const anim = detail.animatedCandle;
+            const tipCandle = {
+                t: Number(anim.t),
+                o: Number(anim.o),
+                h: Number(anim.h),
+                l: Number(anim.l),
+                c: Number(anim.c),
+                v: Number(anim.v) || 0,
+            };
+            if (this._tipMutateFormingCandle(this.chart, tipCandle)) {
+                hostTipOwned = true;
+                const pathTarget = (Array.isArray(this.fullRawData)
+                    && Number.isFinite(this.currentIndex)
+                    && this.fullRawData[this.currentIndex])
+                    ? this.fullRawData[this.currentIndex]
+                    : tipCandle;
+                this._syncMirrorAnimatingCandleState(detail, anim, pathTarget);
+                this._applyCanonicalReplayMarkFromDetail(detail);
+                if (typeof this.chart.render === 'function') {
+                    this.chart.renderPending = false;
+                    this.chart.render();
+                }
+            }
+        }
+
+        // Legacy / tip-fail: mirror applies series (may slice) and finishes once.
+        if (!hostTipOwned && typeof this.applyMultichartMirrorFrame === 'function') {
             this.applyMultichartMirrorFrame(detail);
         }
 
@@ -6272,19 +6397,19 @@ class ReplaySystem {
             this.syncPanelChartsWithAnimatedCandle(this.chart.rawData, detail.animatedCandle);
         }
 
-        // M19-I-g: forming-candle tick paints must refresh indicator tips against
-        // the live last-bar OHLC. The old recalculateAllIndicators hook never
-        // existed on Chart, so tips stayed frozen until the bar committed —
-        // visible as high-speed catch-up (15x looks fine; 60x+ does not).
-        try {
-            this._scheduleReplayIndicatorRecalc();
-        } catch (_) { /* silent */ }
+        // P02: tip-owned path does the single indicator + order pass.
+        // Mirror path already finished those in _finishMultichartMirrorRender.
+        if (hostTipOwned) {
+            try {
+                this._scheduleReplayIndicatorRecalc();
+            } catch (_) { /* silent */ }
 
-        if (this.chart.orderManager && typeof this.chart.orderManager.updatePositions === 'function') {
-            const tipOnly = _m19OrderReplayLiteEnabled()
-                && this._lastOrderFullEvalIndex === this.currentIndex;
-            this.chart.orderManager.updatePositions(tipOnly ? { tipOnly: true } : undefined);
-            if (!tipOnly) this._lastOrderFullEvalIndex = this.currentIndex;
+            if (this.chart.orderManager && typeof this.chart.orderManager.updatePositions === 'function') {
+                const tipOnly = _m19OrderReplayLiteEnabled()
+                    && this._lastOrderFullEvalIndex === this.currentIndex;
+                this.chart.orderManager.updatePositions(tipOnly ? { tipOnly: true } : undefined);
+                if (!tipOnly) this._lastOrderFullEvalIndex = this.currentIndex;
+            }
         }
 
         const tn = performance.now();
@@ -7459,6 +7584,23 @@ class ReplaySystem {
      * — flash/glitch on Play for 1m host + 15m/1h peers.
      * Kill-switch __TALARIA_MC_DISABLE_MIXED_TF_DATASET_GATE restores fileId-only.
      */
+    /** Host chart for mirror paths (in-proc peers + legacy iframe embeds). */
+    _mirrorResolveHostChart(chart) {
+        try {
+            if (chart && typeof chart._multichartGetHostChart === 'function') {
+                const h = chart._multichartGetHostChart();
+                if (h && h !== chart) return h;
+            }
+        } catch (_e) { /* ignore */ }
+        try {
+            if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
+                const p = window.parent.chart;
+                if (p && p !== chart) return p;
+            }
+        } catch (_e2) { /* ignore */ }
+        return null;
+    }
+
     _mirrorSharesHostDataset(chart, detail) {
         const hostFid = detail && detail.hostFileId != null ? String(detail.hostFileId) : '';
         const panelFid = chart && chart.currentFileId != null ? String(chart.currentFileId) : '';
@@ -7470,10 +7612,7 @@ class ReplaySystem {
         if (!(typeof window !== 'undefined'
             && window.__TALARIA_MC_DISABLE_MIXED_TF_DATASET_GATE)) {
             try {
-                const parent = (typeof window !== 'undefined' && window.parent
-                    && window.parent !== window)
-                    ? window.parent.chart
-                    : null;
+                const parent = this._mirrorResolveHostChart(chart);
                 const parentTf = parent
                     ? String(parent.currentTimeframe || '').toLowerCase().trim()
                     : '';
@@ -7499,9 +7638,7 @@ class ReplaySystem {
             && chart._isMultichartEmbedPanel()
             && this._mirrorSharesHostDataset(chart, detail)) {
             try {
-                const parent = window.parent && window.parent !== window
-                    ? window.parent.chart
-                    : null;
+                const parent = this._mirrorResolveHostChart(chart);
                 const prs = parent && parent.replaySystem;
                 if (prs && Array.isArray(prs.fullRawData) && prs.fullRawData.length > 0) {
                     return prs.fullRawData;
@@ -7695,9 +7832,27 @@ class ReplaySystem {
         }
 
         if (typeof chart.constrainOffset === 'function') chart.constrainOffset();
-        try {
-            this._scheduleReplayIndicatorRecalc();
-        } catch (_indErr) { /* ignore */ }
+        // P09/P13 peer lite: host owns orders; peer indicators only on bar advance
+        // during play (price still paints every frame).
+        const isPeerPanel = typeof chart._isMultichartEmbedPanel === 'function'
+            && chart._isMultichartEmbedPanel();
+        const peerLite = _m19PeerLitePlayEnabled()
+            && isPeerPanel
+            && (passivePlay || this.isPlaying === true
+                || chart._multichartPassivePlayActive === true);
+        let peerBarAdvance = true;
+        if (peerLite && Array.isArray(chart.data) && chart.data.length) {
+            const lastBar = chart.data[chart.data.length - 1] || {};
+            const indFp = String(chart.data.length) + '|' + String(lastBar.t || '');
+            peerBarAdvance = indFp !== chart._m19PeerLiteIndFp;
+            if (peerBarAdvance) chart._m19PeerLiteIndFp = indFp;
+        }
+
+        if (!peerLite || peerBarAdvance) {
+            try {
+                this._scheduleReplayIndicatorRecalc();
+            } catch (_indErr) { /* ignore */ }
+        }
         if (!skipRender && typeof chart.render === 'function') {
             if (passivePlay || lightPass) {
                 chart.renderPending = false;
@@ -7708,8 +7863,11 @@ class ReplaySystem {
             }
         }
         const tp = this.tickProgress || 0;
-        if (chart.orderManager && typeof chart.orderManager.updatePositions === 'function'
-                && (!lightPass || tp % 6 === 0)) {
+        // Peers never own live order evaluation during play (host is sole authority).
+        if (!peerLite
+            && chart.orderManager
+            && typeof chart.orderManager.updatePositions === 'function'
+            && (!lightPass || tp % 6 === 0)) {
             try { chart.orderManager.updatePositions(); } catch (_e) { /* ignore */ }
         }
         chart._mirrorLastFrameUsedParentRef = lightPass;
@@ -7763,10 +7921,9 @@ class ReplaySystem {
                 || !chart._isMultichartEmbedPanel()) {
                 return false;
             }
-            if (typeof window === 'undefined' || !window.parent || window.parent === window) {
-                return false;
-            }
-            const parent = window.parent.chart;
+            // In-proc peers share the same window as the host — resolve via
+            // _multichartGetHostChart (not window.parent, which equals window).
+            const parent = this._mirrorResolveHostChart(chart);
             if (!parent || parent === chart) return false;
 
             const parentTf = String(parent.currentTimeframe || '').toLowerCase().trim();
@@ -7880,7 +8037,13 @@ class ReplaySystem {
                 this.animatingCandle = null;
             }
 
-            if (typeof chart.bumpDataVersion === 'function') chart.bumpDataVersion();
+            // Shared-by-ref: tip version is enough (no structural series rebuild).
+            if (_m19PeerLitePlayEnabled()
+                && typeof chart.bumpReplayTipVersion === 'function') {
+                chart.bumpReplayTipVersion();
+            } else if (typeof chart.bumpDataVersion === 'function') {
+                chart.bumpDataVersion();
+            }
             const skipRenderForEased = !!chart._mcDeferPlayRenderToEased;
             chart._mcDeferPlayRenderToEased = false;
             this._finishMultichartMirrorRender(chart, {
@@ -8047,28 +8210,37 @@ class ReplaySystem {
                 v: Number(anim.v) || 0,
             };
 
-            const sliced = frd.slice(0, targetIdx);
-            sliced.push(animatedCandle);
-            chart.rawData = sliced;
-
-            const tp = this.tickProgress || 0;
-            if (chart.data && chart.data.length > 0 && tp > 1) {
-                const last = chart.data[chart.data.length - 1];
-                last.h = Math.max(last.h, animatedCandle.h);
-                last.l = Math.min(last.l, animatedCandle.l);
-                last.c = animatedCandle.c;
-                last.v = animatedCandle.v;
-            } else {
-                chart.data = chart.resampleData(sliced, chart.currentTimeframe);
-                // During forming-candle animation, trim collapses the partial bar on
-                // coarse TFs (15m+) back to the static playhead — skip until complete.
-                if (typeof chart._trimLastDataBarToReplayPlayhead === 'function'
-                    && !(this.animatingCandle && (this.tickProgress || 0) > 0)) {
-                    chart._trimLastDataBarToReplayPlayhead();
-                }
+            // P01: tip-mutate in place when possible (host / steady tick). Slice only
+            // when tip path cannot apply (empty series, tip behind, etc.).
+            let tipMutated = false;
+            if (_m19TickTipMutateEnabled()
+                && typeof this._tipMutateFormingCandle === 'function') {
+                tipMutated = this._tipMutateFormingCandle(chart, animatedCandle);
             }
+            const tp = this.tickProgress || 0;
+            if (!tipMutated) {
+                const sliced = frd.slice(0, targetIdx);
+                sliced.push(animatedCandle);
+                chart.rawData = sliced;
 
-            if (typeof chart.bumpDataVersion === 'function') chart.bumpDataVersion();
+                if (chart.data && chart.data.length > 0 && tp > 1) {
+                    const last = chart.data[chart.data.length - 1];
+                    last.h = Math.max(last.h, animatedCandle.h);
+                    last.l = Math.min(last.l, animatedCandle.l);
+                    last.c = animatedCandle.c;
+                    last.v = animatedCandle.v;
+                } else {
+                    chart.data = chart.resampleData(sliced, chart.currentTimeframe);
+                    // During forming-candle animation, trim collapses the partial bar on
+                    // coarse TFs (15m+) back to the static playhead — skip until complete.
+                    if (typeof chart._trimLastDataBarToReplayPlayhead === 'function'
+                        && !(this.animatingCandle && (this.tickProgress || 0) > 0)) {
+                        chart._trimLastDataBarToReplayPlayhead();
+                    }
+                }
+
+                if (typeof chart.bumpDataVersion === 'function') chart.bumpDataVersion();
+            }
             if (this.autoScrollEnabled && !this._replayUserOwnsViewport(chart) && tp > 0 && tp % 8 === 0) {
                 if (chart.fitToView) chart.fitToView();
             }

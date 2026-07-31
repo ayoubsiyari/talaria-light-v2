@@ -1571,7 +1571,10 @@ class ScreenshotManager {
 
     /**
      * Capture screenshot silently (for auto-capture on trade execution)
-     * Returns base64 data URL
+     * Returns base64 data URL.
+     * P10: when screenshot cap is ON, use a lighter scale/quality for auto trade
+     * shots (manual export paths keep their own high-res settings).
+     * Kill-switch: window.__TALARIA_DISABLE_M19_SCREENSHOT_CAP_V1 = true
      */
     async captureChartSnapshot() {
         try {
@@ -1579,9 +1582,13 @@ class ScreenshotManager {
             if (!chartContainer) chartContainer = document.querySelector('.chart-wrapper');
             if (!chartContainer) chartContainer = document.body;
 
-            // scale=1 keeps file size small for journal storage
-            const scale = 1;
-            const isMultichart = !!document.querySelector('[data-multichart-grid] iframe');
+            const shotCapOn = typeof window === 'undefined'
+                || window.__TALARIA_DISABLE_M19_SCREENSHOT_CAP_V1 !== true;
+            // Auto trade shots: lighter when cap ON; manual export uses other APIs.
+            const scale = shotCapOn ? 0.75 : 1;
+            const jpegQuality = shotCapOn ? 0.55 : 0.7;
+            const isMultichart = !!document.querySelector('[data-multichart-grid] iframe')
+                || !!document.querySelector('[data-multichart-grid] .mc-panel');
             let fromComposite = false;
             let canvas = null;
             if (isMultichart) {
@@ -1602,7 +1609,7 @@ class ScreenshotManager {
             // Convert to base64 with compression
             let dataUrl = null;
             try {
-                dataUrl = canvas.toDataURL('image/jpeg', 0.7); // 70% quality for smaller size
+                dataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
                 } catch (err) {
                 console.error('❌ toDataURL failed:', err.message);
                 // Try PNG fallback

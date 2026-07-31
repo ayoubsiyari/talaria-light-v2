@@ -172,14 +172,19 @@ function normalizeToCsv(data) {
           pauseBetweenBatchesMs,
           retryCount,
           pauseBetweenRetriesMs,
-          failAfterRetryCount: true,
+          // false: non-200 days (weekends / thin history / brief CDN blips) become
+          // empty buffers instead of throwing a useless "Unknown error".
+          // true would abort the whole year chunk after one bad URL.
+          failAfterRetryCount: false,
         });
         lastErr = null;
         break;
       } catch (err) {
         lastErr = err;
         const msg = err && err.message ? String(err.message) : String(err);
-        const transient = /ECONNRESET|ETIMEDOUT|ECONNREFUSED|socket hang up|network|fetch failed/i.test(
+        // dukascopy-node BufferFetcher throws bare "Unknown error" when status !== 200
+        // after retries (no HTTP code on the Error) — treat as transient.
+        const transient = /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|socket hang up|network|fetch failed|Unknown error|503|429|rate.?limit/i.test(
           msg
         );
         console.error(

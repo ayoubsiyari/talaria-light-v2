@@ -1,37 +1,14 @@
 /**
- * MultichartGrid.jsx — Phase 7.2.2 (in-page iframe grid)
+ * MultichartGrid.jsx — in-process multichart grid
  *
- * Renders an in-page grid of dist-v9 iframes inside `#chart-container` when
- * the user picks layout > 1 from the React layout picker. Each iframe loads:
+ * Layout > 1 mounts a CSS grid in `#chart-container`:
+ *   - Tile A = host window.chart (#chartWrapper relocated into cell A)
+ *   - Tiles B/C/D/… = same-document Chart instances (no iframes)
  *
- *   /chart/dist-v9/index.html?multichart=1&panelId=A&fileId=...&tf=...&mode=...
+ * Sync via MultichartManager + sync-bridge + FORBIDDEN_SYNC_FIELDS.
+ * Peer commands via inproc-panel-cmd.js. Shared bars via __talariaBarStore.
  *
- * The dist-v9 shim added in Phase 7.2.1 recognizes `?multichart=1` and:
- *   - adds `html.multichart-embed` so injected CSS hides chrome
- *   - hides every [data-v9-chrome="1"] element (top toolbar, left tools,
- *     bottom replay/balance bar, trade list, right panel) so each iframe
- *     collapses to chart canvas + axes + crosshair + OHLC legend
- *   - loads the verified bridge stack from /chart/multichart-prod/:
- *       1) engine-api-guards.js  (FORBIDDEN_SYNC_FIELDS + filter)
- *       2) sync-bridge.js         (iframe-side bridge)
- *       3) embed-bridge.js        (waits for window.chart, installs bridge,
- *                                  applies fileId/tf from URL)
- *
- * One MultichartManager (loaded lazily into the parent on first mount) owns
- * inter-iframe sync via the verified PEER topology + FORBIDDEN_SYNC_FIELDS
- * allowlist guard. Crosshair, visible-range, and symbol sync flow through
- * postMessage; price-axis remains independent per panel (the original-bug
- * guard).
- *
- * Layout 1 unmounts this entire component, exposing the parent's existing
- * `#chartWrapper` canvas — single-chart UX is byte-identical to before this
- * component existed.
- *
- * NOT YET WIRED in this phase:
- *   - Per-panel topbar action redirect (Phase 7.2.4)
- *   - Per-panel symbol/file picker overlay (Phase 7.2.4)
- *   - Layout picker in topbar (Phase 7.2.3) — for now uses existing
- *     right-panel layout tab.
+ * Layout 1 unmounts this component and restores #chartWrapper fill.
  */
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -41,16 +18,8 @@ import {
     primeReadyPanelsWithHostOrders,
 } from "../../chart/modules/order-host-store.mjs";
 
-// Phase 7.2.5: tile id "A" is the HOST tile — it does NOT spawn an iframe.
-// Instead, the parent's existing #chartWrapper (the original main chart with
-// all its drawings, indicators, visible range, OHLC legend etc.) is moved
-// into cell A's grid slot via inline left/top/width/height. This means:
-//   - splitting 1→2v shows tile A INSTANTLY with the user's current chart
-//   - tiles B/C/D are fresh iframes that boot independently
-//   - drawings/indicators/replay state are all preserved on tile A across
-//     every layout transition (no save/restore round-trip)
-//   - returning to layout 1 unmounts the grid and the inline styles are
-//     cleared, restoring #chartWrapper to its CSS default fill behavior
+// Tile A is the HOST — parent's #chartWrapper moves into cell A.
+// Tiles B/C/D are in-process Chart peers (see mountInProcPeer).
 const HOST_PANEL_ID = "A";
 const HOST_WRAPPER_ID = "chartWrapper";
 const MULTICHART_GLOBAL_SETTINGS_ROOT_ID = "multichart-global-settings-root";
@@ -468,12 +437,16 @@ function loadParentBridge() {
         // sync-bridge.js exposes window.MultichartBridge.installBridge.
         // Required to install the host bridge on the parent's window.chart
         // so tile A participates in crosshair / visible-range / symbol sync
-        // alongside the iframe panels (B/C/D/…).
+        // alongside the in-proc peer panels (B/C/D/…).
         .then(() => injectScript("/chart/multichart-prod/sync-bridge.js"))
         .then(() => injectScript("/chart/multichart-prod/multichart-manager.js"))
+        .then(() => injectScript("/chart/multichart-prod/inproc-panel-cmd.js"))
         .then(() => {
             if (!window.MultichartManager || !window.MultichartGuards || !window.MultichartBridge) {
                 throw new Error("bridge scripts loaded but globals missing");
+            }
+            if (!window.MultichartInProcCmd || typeof window.MultichartInProcCmd.attach !== "function") {
+                throw new Error("inproc-panel-cmd.js loaded but MultichartInProcCmd missing");
             }
         })
         .catch((err) => {
@@ -966,18 +939,75 @@ function hostHasCloneableBars(fileId) {
  * window for B/C/D (see embed-bridge.js "mirrored parent backtestingSession").
  */
 /**
- * Phase 6 — single-process multichart toggle. When truthy, non-host tiles
- * mount an in-window Chart instance (reusing chart.js's panel mode) instead of
- * a per-panel iframe, eliminating the extra ~1.6MB bundle parse + engine boot
- * that starves the host chart's rendering. Default OFF until parity is proven;
- * flip via `window.__TALARIA_INPROC_PANELS = true` (or once verified, here).
+ * In-process multichart is always on. Iframe panel boots were removed
+ * (high load: N× full chart.js engines). Peers mount as same-document Charts.
  */
 function inProcPanelsEnabled() {
-    try {
-        return !!(typeof window !== "undefined" && window.__TALARIA_INPROC_PANELS);
-    } catch (_) {
-        return false;
-    }
+    return true;
+}
+
+/** Map tile id A/B/C/D → numeric panelIndex for OHLC element ids. */
+function panelIndexForTileId(tileId) {
+    const id = String(tileId || "").toUpperCase();
+    if (id === "A" || id === "") return 0;
+    const code = id.charCodeAt(0);
+    if (code >= 65 && code <= 90) return code - 64; // B→1, C→2, …
+    const n = Number(id);
+    return Number.isFinite(n) ? n : 1;
+}
+
+/**
+ * Build canvas/svg/OHLC DOM for an in-proc peer panel inside a grid cell.
+ * Returns { root, canvas, svg, panelIndex }.
+ */
+function buildInProcPanelDom(cellEl, panelId) {
+    const panelIndex = panelIndexForTileId(panelId);
+    const root = document.createElement("div");
+    root.className = "multichart-inproc-panel";
+    root.dataset.panelId = panelId;
+    root.style.cssText = "position:absolute;inset:0;width:100%;height:100%;overflow:hidden;opacity:0;background:var(--chart-bg,#131722);";
+
+    const chartContainer = document.createElement("div");
+    chartContainer.className = "panel-chart-container";
+    chartContainer.style.cssText = "width:100%;height:100%;position:relative;";
+
+    const canvas = document.createElement("canvas");
+    canvas.className = "panel-canvas";
+    canvas.id = `panelCanvas${panelIndex}`;
+    canvas.style.cssText = "display:block;position:absolute;inset:0;width:100%;height:100%;touch-action:none;user-select:none;z-index:1;";
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "panel-svg");
+    svg.setAttribute("id", `panelSvg${panelIndex}`);
+    svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:10;";
+
+    const ohlcInfo = document.createElement("div");
+    ohlcInfo.className = "ohlc-info";
+    ohlcInfo.id = `ohlcInfo${panelIndex}`;
+    ohlcInfo.innerHTML = `
+        <div class="ohlc-header">
+            <div class="ohlc-symbol-block" style="position:relative;display:flex;align-items:center;gap:4px;">
+                <span class="ohlc-symbol-text" id="chartSymbol${panelIndex}">CHART</span>
+                <span class="ohlc-separator"> · </span>
+                <span id="chartTimeframe${panelIndex}">—</span>
+            </div>
+            <div class="ohlc-stats">
+                <div class="ohlc-item"><span class="ohlc-label">O</span><span class="ohlc-value" id="open${panelIndex}">—</span></div>
+                <div class="ohlc-item"><span class="ohlc-label">H</span><span class="ohlc-value" id="high${panelIndex}">—</span></div>
+                <div class="ohlc-item"><span class="ohlc-label">L</span><span class="ohlc-value" id="low${panelIndex}">—</span></div>
+                <div class="ohlc-item"><span class="ohlc-label">C</span><span class="ohlc-value" id="close${panelIndex}">—</span></div>
+                <span class="ohlc-change" id="chartChange${panelIndex}">—</span>
+            </div>
+        </div>
+        <div class="ohlc-body"><div class="ohlc-indicators" id="ohlcIndicators${panelIndex}"></div></div>
+    `;
+
+    chartContainer.appendChild(canvas);
+    chartContainer.appendChild(svg);
+    chartContainer.appendChild(ohlcInfo);
+    root.appendChild(chartContainer);
+    cellEl.appendChild(root);
+    return { root, canvas, svg, panelIndex, chartContainer };
 }
 
 function readUrlChartMode() {
@@ -1019,66 +1049,11 @@ function allReadyIframesShareHostFileForMirror(managerCharts, hostChart) {
 }
 
 // ─── iframe URL ─────────────────────────────────────────────────────────────
-function buildIframeSrc({ panelId, fileId, tf, sessionId, mode }) {
-    const params = new URLSearchParams();
-    params.set("multichart", "1");
-    params.set("panelId", panelId);
-    if (fileId)    params.set("fileId",    String(fileId));
-    if (tf)        params.set("tf",        String(tf));
-    if (sessionId) params.set("sessionId", String(sessionId));
-    //
-    // DELIBERATELY DO NOT forward `mode=backtest|propfirm` into panel
-    // iframes.
-    //
-    // Forwarding mode makes chart.js's constructor call
-    // `checkBacktestingMode` → `autoLoadBacktestingData` INSIDE every
-    // iframe. That pipeline is auth/session/redirect/timing sensitive,
-    // and when 3–4 iframes run it at once it frequently stalls before
-    // `window.chart` is usable — so the bridge never installs, the
-    // manager never sees `bridge-ready`, and panels stick on
-    // "Loading …" forever (this is the exact symptom the dist-v9 shim
-    // comment and `readUrlChartMode` both warn about).
-    //
-    // Without `mode`, chart.js does NO automatic load, and `embed-bridge`
-    // takes its deterministic panel path instead:
-    //   1. mirrors `window.parent.chart.backtestingSession` onto the
-    //      iframe's chart BEFORE loading (see embed-bridge.js
-    //      "mirrored parent backtestingSession"),
-    //   2. calls `chart.loadFileData(fileId)` once — which, for a
-    //      backtest-style session, builds the SAME end-anchored,
-    //      skipSessionDates smart-window the parent used, so the data
-    //      window matches.
-    // The host's visible range + replay position are then pushed to the
-    // panel via `_initialSyncToHost` and the replay command stream
-    // (`replayEnter` / `replayTick`), so any residual window difference
-    // is realigned immediately.
-    //
-    // (The `mode` argument is still accepted for signature stability and
-    // possible future use, but is intentionally not written to the URL.)
-    void mode;
-    // We DO forward `sessionId` so the iframe's chart engine builds
-    // the SAME drawings storage key as the parent (chart.js:2181 →
-    // `chart_drawings_s<sessionId>_<fileId>` when a session is active).
-    // Without sessionId, the iframe looks under `chart_drawings_<fileId>`
-    // and finds nothing, even though the parent has been saving the
-    // user's drawings under the session-scoped key for hours.
-    const buildV =
-        (typeof window !== "undefined" && window.__TALARIA_CHART_BUILD_ID)
-            ? String(window.__TALARIA_CHART_BUILD_ID)
-            : "";
-    if (buildV) params.set("v", buildV);
-    // Share host window claim with panel iframes (hard-gated /api/file + session state).
-    try {
-        const lim = typeof window !== "undefined" ? window.__talariaChartWindowLimit : null;
-        const wid = lim && typeof lim.getClientId === "function" ? lim.getClientId() : "";
-        if (wid && String(wid).length >= 8) {
-            params.set("chartWindowId", String(wid).slice(0, 64));
-        }
-    } catch (_) { /* ignore */ }
-    // Bust cached chart-embed.html shells (nginx serves /chart/ from static export with 1h TTL).
-    params.set("embedRev", "ohlc2");
-    // Lightweight chart-only page — no React bundle per iframe (major multichart perf win).
-    return "/chart/multichart-prod/chart-embed.html?" + params.toString();
+/** @deprecated Iframe multichart removed — peers mount in-process. */
+/** @deprecated Iframe multichart removed — peers mount in-process. */
+function buildIframeSrc() {
+    console.warn("[MultichartGrid] buildIframeSrc is retired; use in-proc panels");
+    return "about:blank";
 }
 
 // ─── loading overlay keyframes (injected once into parent /chart/ head) ─────
@@ -1771,6 +1746,22 @@ function liveReflowPanelsDuringDrag(container, cellA, force) {
             if (typeof ch.render === "function") ch.render();
         } catch (_) {}
     });
+    container.querySelectorAll(".multichart-inproc-panel canvas.panel-canvas").forEach((canvas) => {
+        try {
+            const maps = (typeof window !== "undefined" && window.__talariaCharts instanceof Map)
+                ? window.__talariaCharts
+                : null;
+            let ch = null;
+            if (maps) {
+                for (const inst of maps.values()) {
+                    if (inst && inst.canvas === canvas) { ch = inst; break; }
+                }
+            }
+            if (!ch || typeof ch.resize !== "function") return;
+            forceResyncChartSurface(ch);
+            if (typeof ch.render === "function") ch.render();
+        } catch (_) {}
+    });
 }
 
 /** Keep iframe wrappers clipped; liveReflow handles canvas size. */
@@ -2054,6 +2045,38 @@ function resizeIframeInCell(cell) {
     } catch (_) {}
 }
 
+function resizeInProcPanelsInContainer(container) {
+    if (!container) return;
+    const maps = (typeof window !== "undefined" && window.__talariaCharts instanceof Map)
+        ? window.__talariaCharts
+        : null;
+    container.querySelectorAll(".multichart-inproc-panel").forEach((root) => {
+        try {
+            root.style.width = "100%";
+            root.style.height = "100%";
+            const canvas = root.querySelector("canvas.panel-canvas");
+            if (!canvas) return;
+            let ch = null;
+            if (maps) {
+                for (const inst of maps.values()) {
+                    if (inst && inst.canvas === canvas) { ch = inst; break; }
+                }
+            }
+            if (!ch && typeof window !== "undefined" && window.__multichartGrid
+                && typeof window.__multichartGrid.getChartForPanelId === "function") {
+                const pid = root.dataset && root.dataset.panelId;
+                if (pid) ch = window.__multichartGrid.getChartForPanelId(pid);
+            }
+            if (ch && typeof ch.resize === "function") {
+                ch._lastResizeDpr = 0;
+                ch.resize();
+                if (typeof ch.scheduleRender === "function") ch.scheduleRender();
+                else if (typeof ch.render === "function") ch.render();
+            }
+        } catch (_) {}
+    });
+}
+
 function resizeAllIframesInContainer(container) {
     if (!container) return;
     normalizeIframeStyles(container);
@@ -2067,6 +2090,7 @@ function resizeAllIframesInContainer(container) {
             }
         } catch (_) {}
     });
+    resizeInProcPanelsInContainer(container);
 }
 
 function repaintAllPanelSurfaces(container, cellA, opts) {
@@ -2344,14 +2368,17 @@ export default function MultichartGrid({
             if (mgr && typeof mgr.showPanelFrame === "function") {
                 try { mgr.showPanelFrame(id); } catch (_) {}
                 const entry = mgr.charts && mgr.charts.get ? mgr.charts.get(id) : null;
-                const ch = entry && entry.frame && entry.frame.contentWindow
-                    ? entry.frame.contentWindow.chart
-                    : null;
+                const ch = (entry && entry.chartInstance)
+                    || (entry && entry.frame && entry.frame.contentWindow
+                        ? entry.frame.contentWindow.chart
+                        : null)
+                    || inProcPanelChartsRef.current.get(id)
+                    || null;
                 cb01MountSigGridRecord(
                     ch,
                     "MultichartGrid.jsx:markPanelDataReady:reveal-request",
                     "sync",
-                    { panelId: id, role: "new iframe" }
+                    { panelId: id, role: entry && entry.inProc ? "inproc" : "panel" }
                 );
             }
         };
@@ -2599,20 +2626,9 @@ export default function MultichartGrid({
 
             const manager = new window.MultichartManager({
                 container: containerRef.current,
-                // Keep new iframes opacity:0 (no "Loading panel / iframe: pending"
-                // diagnostic) until data-ready → showPanelFrame. Avoids the brief
-                // broken OHLC legend flash when adding a layout.
+                // Keep peer panels opacity:0 until data-ready → showPanelFrame.
                 silentPanelBoot: true,
                 deferInitialRangeSync: true,
-                iframeSrcBuilder: function (cfg) {
-                    return buildIframeSrc({
-                        panelId:   cfg.id,
-                        fileId:    resolveBootFileIdForPanel(cfg.id, cfg.fileId),
-                        tf:        cfg.tf,
-                        sessionId: cfg.sessionId || initialSessionIdRef.current || null,
-                        mode:      cfg.mode || initialModeRef.current || readUrlChartMode(),
-                    });
-                },
                 onLog: function (entry) {
                     const tag = "[multichart-mgr]";
                     if (entry.level === "error")      console.error(tag, entry.text);
@@ -2669,33 +2685,16 @@ export default function MultichartGrid({
                         next.delete(id);
                         return next;
                     });
-                    // New iframe panels boot with default V9 settings; push the
+                    // New peer panels boot with default settings; push the
                     // host shell's current snapshot so every tile matches.
                     try {
                         window.dispatchEvent(new CustomEvent("multichartUiPeersDirty", { detail: { panelId: id } }));
                     } catch (_) {}
-                    // T1 step 14: authoritative in-iframe V9 panel flag (parent globals are
-                    // not visible inside real server iframes — panel-cmd is the reliable path).
-                    try {
-                        const mgrNow = managerRef.current;
-                        if (mgrNow && id !== HOST_PANEL_ID) {
-                            const fixOn = typeof window !== "undefined"
-                                && !window.__TALARIA_DISABLE_MULTICHART_QUICKBAR_SETTINGS_FIX_V2;
-                            sendPanelCmd(mgrNow, id, "setV9PanelEmbed", { embed: !!fixOn, panelId: id });
-                        }
-                    } catch (_) {}
                     // NOTE: the host viewport re-anchor used to run here on
-                    // EVERY panel-ready, which (with the 700ms staggered boot)
-                    // re-centered the host chart several times in a row and made
-                    // it visibly shake left/right while loading. It now runs
-                    // exactly once, after all panels in the layout report ready
-                    // (see the "host re-anchor once boot settles" effect below).
+                    // EVERY panel-ready. It now runs exactly once after all
+                    // panels in the layout report ready.
                 },
-                // Phase 7.2.4: iframe-side `panel-focus` events bubble up
-                // here. Iframe events don't propagate to the parent DOM,
-                // so the cell <div>'s onMouseDownCapture never fires for
-                // clicks on B/C/D — we rely on the iframe to tell us
-                // explicitly via panel-cmd-bridge's focus broadcast.
+                // Peer panel focus (in-proc cells fire this via cell mousedown).
                 onPanelFocus: function (id) {
                     try {
                         const ch = window.chart;
@@ -2719,24 +2718,29 @@ export default function MultichartGrid({
                     }, 0);
                 },
                 onContextMenu: function (panelId, msg) {
-                    const ch = window.chart;
-                    if (!ch || typeof ch.showChartContextMenu !== "function") return;
                     const mgr = managerRef.current;
                     if (!mgr) return;
                     const entry = mgr.charts.get(panelId);
-                    if (!entry || !entry.frame) return;
-                    const rect = entry.frame.getBoundingClientRect();
-                    const hostX = rect.left + (msg.clientX || 0);
-                    const hostY = rect.top  + (msg.clientY || 0);
-                    ch.showChartContextMenu(hostX, hostY, msg.offsetX || 0, msg.offsetY || 0, {
+                    const surface = entry && (entry.rootEl || entry.frame);
+                    const targetChart = (entry && entry.chartInstance)
+                        || (panelId === HOST_PANEL_ID ? window.chart : null)
+                        || window.chart;
+                    if (!targetChart || typeof targetChart.showChartContextMenu !== "function") return;
+                    let hostX = msg.clientX || 0;
+                    let hostY = msg.clientY || 0;
+                    if (surface && entry && entry.inProc) {
+                        // In-proc: client coords are already page-relative.
+                    } else if (surface) {
+                        const rect = surface.getBoundingClientRect();
+                        hostX = rect.left + (msg.clientX || 0);
+                        hostY = rect.top + (msg.clientY || 0);
+                    }
+                    targetChart.showChartContextMenu(hostX, hostY, msg.offsetX || 0, msg.offsetY || 0, {
                         priceAtCursor: msg.priceAtCursor,
                         priceText:     msg.priceText,
                         symbolName:    msg.symbolName,
                         currentPrice:  msg.currentPrice,
                     });
-                    // Sync V9 left rail AFTER the menu is shown — posting
-                    // v9-drawing-tool-cleared before iframe-contextmenu raced
-                    // React/rail updates against showChartContextMenu.
                     if (msg.toolDismissed) {
                         try {
                             window.dispatchEvent(new CustomEvent("v9DrawingToolCleared", {
@@ -2801,6 +2805,12 @@ export default function MultichartGrid({
             if (typeof window !== "undefined") {
                 window.__multichartRealData = prevMultichartRealData;
             }
+            try {
+                for (const ch of inProcPanelChartsRef.current.values()) {
+                    if (ch && typeof ch.destroy === "function") ch.destroy();
+                }
+                inProcPanelChartsRef.current.clear();
+            } catch (_) {}
             if (managerRef.current) {
                 try { managerRef.current.dispose(); } catch (_) {}
                 managerRef.current = null;
@@ -2815,33 +2825,31 @@ export default function MultichartGrid({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // ─── Sync layout.tiles ↔ manager.charts incrementally ────────────────
+    // ─── Sync layout.tiles ↔ manager.charts incrementally (in-proc) ──────
     //
     // On each layout change, compute the diff:
-    //   - `removed`: panels in manager but not in new layout → removeChart
-    //   - `added`:   panels in new layout but not in manager → addChart
-    //   - everything else: untouched (iframe + chart state preserved)
-    //
-    // The cell <div> for each existing tile id is REUSED across renders
-    // (React reconciles by `key`), so its iframe child stays mounted.
-    // Only the new cell divs (e.g. C, D when going 2v→4) get fresh iframes.
+    //   - `removed`: peer panels in manager but not in new layout → destroy
+    //   - `added`:   panels in new layout but not in manager → mount Chart
+    // Host tile A stays as window.chart (never re-created here).
     useEffect(() => {
         if (!managerReady) return;
         const mgr = managerRef.current;
         if (!mgr) return;
 
-        // Tile A is the HOST tile — backed by the parent's #chartWrapper,
-        // never an iframe. Exclude it from every manager operation so the
-        // manager only ever sees iframe-backed tiles (B, C, D, …).
-        const desiredIframeIds = new Set(
+        const desiredPeerIds = new Set(
             layout.tiles.map((t) => t.id).filter((id) => id !== HOST_PANEL_ID)
         );
 
-        // Remove iframe charts no longer in the layout
         for (const existingId of Array.from(mgr.charts.keys())) {
-            if (!desiredIframeIds.has(existingId)) {
+            if (existingId === HOST_PANEL_ID) continue;
+            if (!desiredPeerIds.has(existingId)) {
                 hostSyncedPanelsRef.current.delete(existingId);
                 primedPanelsRef.current.delete(existingId);
+                try {
+                    const inst = inProcPanelChartsRef.current.get(existingId);
+                    if (inst && typeof inst.destroy === "function") inst.destroy();
+                } catch (_) {}
+                inProcPanelChartsRef.current.delete(existingId);
                 try { mgr.removeChart(existingId); } catch (_) {}
                 if (overlayHoldTimersRef.current[existingId]) {
                     clearTimeout(overlayHoldTimersRef.current[existingId]);
@@ -2874,106 +2882,193 @@ export default function MultichartGrid({
             }
         }
 
-        // Add iframe charts that exist in the layout but not yet in the manager.
-        // (The cell <div> is already mounted by React's render that just
-        // committed — useEffect runs AFTER commit, so cellRefs are set.)
-        //
-        // Stagger spawns slightly: each iframe loads the full dist-v9 bundle;
-        // firing 3× addChart in one tick makes B/C/D fight for CPU + HTTP/2
-        // streams so the last panel often misses the old 5s bridge-ready gate.
-        // Even when the host already has cloneable bars (same-pair boot), the
-        // iframes must still parse the full ~1.5MB bundle + boot a full chart
-        // instance each. Spawning all of them in a single tick parses 3 bundles
-        // back-to-back on one thread and locks the tab ("Page Unresponsive" when
-        // adding a 2x2 layout). Keep a smaller stagger for same-pair so boots are
-        // spread across frames; use the larger gap when bars must be fetched too.
         const hostNt = readHostChartFileAndTf();
         const propFid = initialFileIdRef.current && String(initialFileIdRef.current).trim();
         const propTf = initialTimeframeRef.current && String(initialTimeframeRef.current).trim();
         const effFile = propFid || hostNt.fileId || null;
         const effTf = propTf || hostNt.tf || "1m";
-        const effMode = initialModeRef.current || readUrlChartMode();
-        const sessId = initialSessionIdRef.current || null;
-        const IFRAME_ADD_STAGGER_MS = hostHasCloneableBars(effFile) ? 250 : 700;
         samePairCacheBootRef.current = hostHasCloneableBars(effFile);
         if (layout.tiles.some((t) => t.id !== HOST_PANEL_ID)) {
             hostViewportFrozenRef.current = true;
             syncHostViewportFrozenFlag(true);
         }
 
-        // ─── Serialized panel boot (host-paint-first) ─────────────────────
-        // Pre-Phase-6 mitigation for "chart A builds candle-by-candle when I
-        // add a panel": each iframe panel downloads+parses the full ~1.6MB
-        // dist-v9 bundle and boots a whole chart engine on the SHARED renderer
-        // main thread. Firing them all on fixed staggered timers still lets
-        // 2–4 boots overlap, starving the host's paint/replay. Instead we:
-        //   1. give chart A a head-start to paint its cell, THEN
-        //   2. boot panels ONE AT A TIME — the next only starts once the
-        //      previous is bridge-ready (or a safety cap elapses).
-        // This keeps the single main thread free for the host between boots.
-        let staggerCancelled = false;
+        let cancelled = false;
         let chainTimer = null;
         const bootQueue = layout.tiles.filter(
             (t) => t.id !== HOST_PANEL_ID && !mgr.charts.has(t.id)
         );
-        // Cap so a slow/failed panel boot can't stall the whole queue forever.
-        const PANEL_BOOT_MAX_WAIT_MS = 3000;
-        // Small gap after a panel is ready before the next boots — long enough
-        // for the host (and the just-booted panel) to paint a frame.
-        const INTER_BOOT_GAP_MS = 90;
+        const INTER_BOOT_GAP_MS = 40;
         let qIndex = 0;
 
-        const spawnNext = () => {
-            if (staggerCancelled) return;
-            if (qIndex >= bootQueue.length) return;
-            const tile = bootQueue[qIndex];
-            qIndex += 1;
+        const mountInProcPeer = (tile) => {
             const m = managerRef.current;
             const cellEl = cellRefs.current[tile.id];
-            if (!m || m !== mgr || !cellEl || m.charts.has(tile.id)) {
-                // Nothing to boot for this slot — advance immediately.
-                chainTimer = setTimeout(spawnNext, 0);
-                return;
+            if (!m || m !== mgr || !cellEl || m.charts.has(tile.id)) return false;
+            if (typeof window.Chart !== "function") {
+                console.error("[MultichartGrid] window.Chart missing — cannot mount in-proc panel", tile.id);
+                setFailedPanels((prev) => {
+                    const next = new Map(prev);
+                    next.set(tile.id, { reason: "Chart class not available", src: null });
+                    return next;
+                });
+                return false;
             }
+            if (!window.MultichartBridge || typeof window.MultichartBridge.installBridge !== "function") {
+                console.error("[MultichartGrid] MultichartBridge missing for", tile.id);
+                return false;
+            }
+            if (!window.MultichartInProcCmd || typeof window.MultichartInProcCmd.attach !== "function") {
+                console.error("[MultichartGrid] MultichartInProcCmd missing for", tile.id);
+                return false;
+            }
+
             setFailedPanels((prev) => {
                 if (!prev.has(tile.id)) return prev;
                 const next = new Map(prev);
                 next.delete(tile.id);
                 return next;
             });
-            const cfg = {
-                id:        tile.id,
-                tf:        effTf,
-                fileId:    resolveBootFileIdForPanel(tile.id, effFile),
-                sessionId: sessId,
-                mode:      effMode,
-            };
+
             try {
-                m.addChart(cfg, cellEl);
-            } catch (e) {
-                console.error("[MultichartGrid] addChart failed for", tile.id, e);
-            }
-            // Advance to the next panel as soon as THIS one reports
-            // bridge-ready, or after the safety cap — whichever comes first.
-            const startedAt = Date.now();
-            const waitReady = () => {
-                if (staggerCancelled) return;
-                const c = m.charts.get(tile.id);
-                if ((c && c.ready) || (Date.now() - startedAt) >= PANEL_BOOT_MAX_WAIT_MS) {
-                    chainTimer = setTimeout(spawnNext, INTER_BOOT_GAP_MS);
-                } else {
-                    chainTimer = setTimeout(waitReady, 120);
+                // Clear any leftover peer surface in the cell.
+                cellEl.querySelectorAll(".multichart-inproc-panel, iframe").forEach((el) => {
+                    try { el.remove(); } catch (_) {}
+                });
+
+                const dom = buildInProcPanelDom(cellEl, tile.id);
+                const hostChart = window.chart || window.__talariaHostChart || null;
+                const peerChart = new window.Chart(dom.canvas, dom.svg, {
+                    panelIndex: dom.panelIndex,
+                    panelId: tile.id,
+                    multichartInProc: true,
+                    hostChart,
+                });
+
+                // Mirror host session so loadMultichartPanel* paths engage.
+                try {
+                    if (hostChart) {
+                        if (hostChart.backtestingSession) {
+                            peerChart.backtestingSession = hostChart.backtestingSession;
+                        }
+                        if (hostChart.isBacktestMode) peerChart.isBacktestMode = true;
+                        if (hostChart.activeTradingSessionId != null) {
+                            peerChart.activeTradingSessionId = hostChart.activeTradingSessionId;
+                        }
+                        if (hostChart.chartSettings && typeof structuredClone === "function") {
+                            try {
+                                peerChart.chartSettings = structuredClone(hostChart.chartSettings);
+                            } catch (_) {
+                                peerChart.chartSettings = JSON.parse(JSON.stringify(hostChart.chartSettings));
+                            }
+                        }
+                    }
+                } catch (_) {}
+
+                if (effTf && typeof peerChart.setTimeframe === "function"
+                    && peerChart.currentTimeframe !== effTf) {
+                    try { peerChart.setTimeframe(effTf); } catch (_) {}
                 }
-            };
-            chainTimer = setTimeout(waitReady, 120);
+
+                const bridge = window.MultichartBridge.installBridge(peerChart, {
+                    chartId: tile.id,
+                    skipMessageListener: true,
+                });
+                const cmdBridge = window.MultichartInProcCmd.attach(peerChart, tile.id);
+
+                inProcPanelChartsRef.current.set(tile.id, peerChart);
+
+                const bootFileId = resolveBootFileIdForPanel(tile.id, effFile);
+                m.addInProcChart(
+                    { id: tile.id, tf: effTf, fileId: bootFileId },
+                    bridge,
+                    {
+                        chart: peerChart,
+                        rootEl: dom.root,
+                        cmdApply: (cmd, args) => cmdBridge.apply(cmd, args),
+                        cmdApplyMsg: (msg) => cmdBridge.applyMsg(msg),
+                    },
+                );
+
+                // Focus on interaction with this peer cell.
+                const onPeerFocus = () => {
+                    try {
+                        if (typeof m.onPanelFocus === "function") m.onPanelFocus(tile.id);
+                    } catch (_) {}
+                    focusPanelByIdRef.current(tile.id);
+                };
+                dom.root.addEventListener("mousedown", onPeerFocus, true);
+
+                // Load bars (clone from host / BarStore / network).
+                if (bootFileId) {
+                    Promise.resolve()
+                        .then(() => cmdBridge.apply("loadFile", {
+                            fileId: bootFileId,
+                            force: true,
+                        }))
+                        .then(() => {
+                            if (cancelled) return null;
+                            // TAL-01455: fill left history BEFORE reveal so the user
+                            // sees one stable paint, not candle-by-candle backfill.
+                            if (typeof peerChart.holdFirstPaintUntilCovered === "function") {
+                                return peerChart.holdFirstPaintUntilCovered(4500);
+                            }
+                            try {
+                                if (typeof peerChart.resize === "function") peerChart.resize();
+                                if (typeof peerChart.scheduleRender === "function") peerChart.scheduleRender();
+                            } catch (_) {}
+                            return null;
+                        })
+                        .then(() => {
+                            if (cancelled) return;
+                            const fn = markPanelDataReadyRef.current;
+                            if (typeof fn === "function") {
+                                try { fn(tile.id, { immediate: true }); } catch (_) {}
+                            }
+                        })
+                        .catch((err) => {
+                            console.error("[MultichartGrid] in-proc loadFile failed", tile.id, err);
+                            setFailedPanels((prev) => {
+                                const next = new Map(prev);
+                                next.set(tile.id, {
+                                    reason: (err && err.message) || "load failed",
+                                    src: null,
+                                });
+                                return next;
+                            });
+                        });
+                } else {
+                    const fn = markPanelDataReadyRef.current;
+                    if (typeof fn === "function") {
+                        try { fn(tile.id, { immediate: true }); } catch (_) {}
+                    }
+                }
+                return true;
+            } catch (e) {
+                console.error("[MultichartGrid] in-proc mount failed for", tile.id, e);
+                setFailedPanels((prev) => {
+                    const next = new Map(prev);
+                    next.set(tile.id, { reason: (e && e.message) || "mount failed", src: null });
+                    return next;
+                });
+                return false;
+            }
         };
 
-        // Head-start: let chart A paint its cell before the first panel boots.
-        // Reuse the existing same-pair/cross-pair tuning for the delay.
-        const headStartTimer = setTimeout(spawnNext, IFRAME_ADD_STAGGER_MS);
+        const spawnNext = () => {
+            if (cancelled) return;
+            if (qIndex >= bootQueue.length) return;
+            const tile = bootQueue[qIndex];
+            qIndex += 1;
+            mountInProcPeer(tile);
+            chainTimer = setTimeout(spawnNext, INTER_BOOT_GAP_MS);
+        };
+
+        // Short head-start so host cell can paint after layout reflow.
+        const headStartTimer = setTimeout(spawnNext, hostHasCloneableBars(effFile) ? 16 : 80);
 
         return () => {
-            staggerCancelled = true;
+            cancelled = true;
             clearTimeout(headStartTimer);
             if (chainTimer) clearTimeout(chainTimer);
         };
@@ -6541,10 +6636,14 @@ export default function MultichartGrid({
             if (pid === HOST_PANEL_ID) {
                 return (typeof window !== "undefined" && window.chart) || null;
             }
+            const inProc = inProcPanelChartsRef.current.get(pid);
+            if (inProc) return inProc;
             const mgr = managerRef.current;
             if (!mgr || !mgr.charts) return null;
             const entry = mgr.charts.get(pid);
-            if (!entry || entry.host || !entry.frame) return null;
+            if (!entry || entry.host) return null;
+            if (entry.inProc && entry.chartInstance) return entry.chartInstance;
+            if (!entry.frame) return null;
             try {
                 const cw = entry.frame.contentWindow;
                 return (cw && cw.chart) || null;
@@ -6567,10 +6666,15 @@ export default function MultichartGrid({
                 out.push(dm);
             };
             addChart(window.chart);
+            for (const ch of inProcPanelChartsRef.current.values()) addChart(ch);
             const mgr = managerRef.current;
             if (mgr && mgr.charts && typeof mgr.charts.values === "function") {
                 for (const c of mgr.charts.values()) {
                     if (!c || c.host) continue;
+                    if (c.inProc && c.chartInstance) {
+                        addChart(c.chartInstance);
+                        continue;
+                    }
                     try {
                         const cw = c.frame && c.frame.contentWindow;
                         addChart(cw && cw.chart);
@@ -6589,10 +6693,15 @@ export default function MultichartGrid({
                 out.push(ch);
             };
             addChart(window.chart);
+            for (const ch of inProcPanelChartsRef.current.values()) addChart(ch);
             const mgr = managerRef.current;
             if (mgr && mgr.charts && typeof mgr.charts.values === "function") {
                 for (const c of mgr.charts.values()) {
                     if (!c || c.host) continue;
+                    if (c.inProc && c.chartInstance) {
+                        addChart(c.chartInstance);
+                        continue;
+                    }
                     try {
                         const cw = c.frame && c.frame.contentWindow;
                         addChart(cw && cw.chart);

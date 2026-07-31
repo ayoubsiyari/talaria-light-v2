@@ -3972,6 +3972,92 @@ class OrderManager {
         }
     }
 
+    /**
+     * P10: bound in-memory trade screenshot retention (last N journal rows).
+     * Kill-switch: window.__TALARIA_DISABLE_M19_SCREENSHOT_CAP_V1 = true
+     */
+    _m19ScreenshotCapEnabled() {
+        try {
+            return !(typeof window !== 'undefined'
+                && window.__TALARIA_DISABLE_M19_SCREENSHOT_CAP_V1 === true);
+        } catch (_) {
+            return true;
+        }
+    }
+
+    _m19ScreenshotRetainLimit() {
+        return 10;
+    }
+
+    /** Strip screenshot blobs from a journal/order row; keep presence flags for UI. */
+    _m19StripTradeScreenshots(row) {
+        if (!row || typeof row !== 'object') return;
+        const hadEntry = !!(row.entryScreenshot
+            || (Array.isArray(row.entryScreenshots) && row.entryScreenshots.length)
+            || row.hasEntryScreenshot);
+        const hadExit = !!(row.exitScreenshot || row.hasExitScreenshot);
+        row.entryScreenshot = null;
+        row.exitScreenshot = null;
+        row.entryScreenshots = null;
+        row.railScreenshots = null;
+        if (hadEntry) row.hasEntryScreenshot = true;
+        if (hadExit) row.hasExitScreenshot = true;
+    }
+
+    /**
+     * Keep screenshot payloads only on the newest N journal trades.
+     * Older rows keep hasEntry/hasExit flags for lazy UI affordances.
+     */
+    _m19CapJournalScreenshotsInMemory() {
+        if (!this._m19ScreenshotCapEnabled()) return;
+        const journal = this.tradeJournal;
+        if (!Array.isArray(journal) || !journal.length) return;
+        const limit = this._m19ScreenshotRetainLimit();
+        const clearEnd = Math.max(0, journal.length - limit);
+        for (let i = 0; i < clearEnd; i++) {
+            this._m19StripTradeScreenshots(journal[i]);
+        }
+    }
+
+    /** Journal list DOM attr must not embed multi-MB data URLs. */
+    _m19SlimTradeForDomAttr(trade) {
+        if (!trade || typeof trade !== 'object') return trade;
+        if (!this._m19ScreenshotCapEnabled()) return trade;
+        const slim = Object.assign({}, trade);
+        delete slim.entryScreenshot;
+        delete slim.exitScreenshot;
+        delete slim.entryScreenshots;
+        delete slim.railScreenshots;
+        delete slim.screenshot;
+        delete slim.screenshotBase64;
+        if (trade.entryScreenshot || trade.hasEntryScreenshot
+            || (Array.isArray(trade.entryScreenshots) && trade.entryScreenshots.length)) {
+            slim.hasEntryScreenshot = true;
+        }
+        if (trade.exitScreenshot || trade.hasExitScreenshot) {
+            slim.hasExitScreenshot = true;
+        }
+        return slim;
+    }
+
+    /** Lazy screenshot preview by journal trade id (avoids data URLs in onclick attrs). */
+    showTradeScreenshotById(tradeId, kind, title) {
+        const id = tradeId != null ? String(tradeId) : '';
+        if (!id || !Array.isArray(this.tradeJournal)) return;
+        const trade = this.tradeJournal.find((t) => String(t.tradeId || t.id) === id);
+        if (!trade) return;
+        const k = String(kind || 'entry').toLowerCase();
+        let url = null;
+        if (k === 'exit') url = trade.exitScreenshot;
+        else if (k === 'entry') {
+            url = trade.entryScreenshot
+                || (Array.isArray(trade.entryScreenshots) && trade.entryScreenshots[0]
+                    && trade.entryScreenshots[0].screenshot);
+        }
+        if (!url) return;
+        this.showScreenshotPreview(url, title || (k === 'exit' ? 'Exit Screenshot' : 'Entry Screenshot'));
+    }
+
     /** Patch-level mark: prefer-richer merge applies only when this is true. */
     _m19HotPersistTrimMarkKey() {
         return 'm19_hot_persist_trim_v1';
@@ -5616,9 +5702,11 @@ class OrderManager {
         // Hot autosave: slim journal when M19-C trim ON (omit-before-clone; marked for prefer-richer).
         // Critical path: unmarked full durable clone (B-era replace/clear semantics on server).
         const trimOn = this._m19PersistTrimV1Enabled();
+        const shotCapOn = this._m19ScreenshotCapEnabled();
         const hotJournal = this._m19CloneJournalForHotSessionPersist();
         let durableJournal = this.tradeJournal;
-        if (trimOn) {
+        // Clone before P10 in-memory cap so critical persist still receives screenshots.
+        if (trimOn || shotCapOn) {
             try {
                 durableJournal = JSON.parse(JSON.stringify(Array.isArray(this.tradeJournal) ? this.tradeJournal : []));
             } catch (_) {
@@ -5646,6 +5734,11 @@ class OrderManager {
                 per_instrument_stats: perInstrumentStats,
                 journal_by_ticker: journalByTicker
             });
+        }
+
+        // P10: after durable clone is queued, bound heap retention of screenshot blobs.
+        if (shotCapOn) {
+            try { this._m19CapJournalScreenshotsInMemory(); } catch (_capErr) { /* ignore */ }
         }
     }
 
@@ -7678,6 +7771,16 @@ class OrderManager {
                         tradeHistoryList.addEventListener('click', (e) => {
                             const item = e.target.closest('.trade-history-item');
                             if (!item) return;
+                            const tradeIdAttr = item.getAttribute('data-trade-id');
+                            if (tradeIdAttr && Array.isArray(this.tradeJournal)) {
+                                const full = this.tradeJournal.find(
+                                    (t) => String(t.tradeId || t.id) === String(tradeIdAttr)
+                                );
+                                if (full) {
+                                    this.showTradeDetails(full);
+                                    return;
+                                }
+                            }
                             const tradeData = item.getAttribute('data-trade');
                             if (!tradeData) return;
                             try {
@@ -7825,14 +7928,19 @@ class OrderManager {
             margin-left: 4px;
         ">${nSplit}x ENTRIES</span>` : '';
         
-        // Store trade data directly on the element via data attribute
-        const tradeDataJson = JSON.stringify(trade).replace(/"/g, '&quot;');
+        // P10: never embed multi-MB screenshot data URLs in data-trade JSON.
+        const tradeForAttr = this._m19SlimTradeForDomAttr(trade);
+        const tradeDataJson = JSON.stringify(tradeForAttr).replace(/"/g, '&quot;');
+        const hasEntryShot = !!(trade.entryScreenshot || trade.hasEntryScreenshot
+            || (Array.isArray(trade.entryScreenshots) && trade.entryScreenshots.length));
+        const hasExitShot = !!(trade.exitScreenshot || trade.hasExitScreenshot);
         
         console.log(`   Trade #${tradeId}: ${direction} ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`);
         
         return `
             <div class="trade-history-item" 
                 data-trade-index="${index}"
+                data-trade-id="${tradeId != null ? String(tradeId).replace(/"/g, '') : ''}"
                 data-trade='${tradeDataJson}'
                 style="
                     background: linear-gradient(135deg, ${pnl >= 0 ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)'} 0%, rgba(255,255,255,0.02) 100%);
@@ -7908,48 +8016,33 @@ class OrderManager {
                     </div>
                 </div>
                 
-                <!-- Screenshot Preview Row (if available) -->
-                ${trade.entryScreenshot || trade.exitScreenshot ? `
+                <!-- Screenshot affordance (P10: lazy preview by trade id — no data URLs in DOM) -->
+                ${hasEntryShot || hasExitShot ? `
                     <div style="
-                        display: grid;
-                        grid-template-columns: ${trade.entryScreenshot && trade.exitScreenshot ? '1fr 1fr' : '1fr'};
-                        gap: 6px;
+                        display: flex;
+                        gap: 8px;
                         margin-bottom: 8px;
                         pointer-events: auto;
                     ">
-                        ${trade.entryScreenshot ? `
-                            <div style="position: relative; cursor:default;" 
-                                 onclick="event.stopPropagation(); window.chart.orderManager.showScreenshotPreview('${trade.entryScreenshot}', 'Entry Screenshot')">
-                                <div style="color: #787b86; font-size: 8px; margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.3px;">Entry</div>
-                                <img src="${trade.entryScreenshot}" style="
-                                    width: 100%;
-                                    height: 60px;
-                                    object-fit: cover;
-                                    border-radius: 4px;
-                                    border: 1px solid rgba(124,58,237,0.3);
-                                    display: block;
-                                    transition: all 0.2s;
-                                " alt="Entry"
-                                   onmouseover="this.style.transform='scale(1.05)'; this.style.borderColor='rgba(124,58,237,0.6)'"
-                                   onmouseout="this.style.transform='scale(1)'; this.style.borderColor='rgba(124,58,237,0.3)'">
-                            </div>
+                        ${hasEntryShot ? `
+                            <button type="button" style="
+                                flex: 1; cursor: pointer; border-radius: 4px;
+                                border: 1px solid rgba(96,165,250,0.35);
+                                background: rgba(96,165,250,0.08); color: #93c5fd;
+                                font-size: 10px; padding: 6px 8px;
+                            " onclick="event.stopPropagation(); window.chart.orderManager.showTradeScreenshotById('${String(tradeId).replace(/'/g, '')}', 'entry', 'Entry Screenshot')">
+                                📸 Entry preview
+                            </button>
                         ` : ''}
-                        ${trade.exitScreenshot ? `
-                            <div style="position: relative; cursor:default;"
-                                 onclick="event.stopPropagation(); window.chart.orderManager.showScreenshotPreview('${trade.exitScreenshot}', 'Exit Screenshot')">
-                                <div style="color: #787b86; font-size: 8px; margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.3px;">Exit</div>
-                                <img src="${trade.exitScreenshot}" style="
-                                    width: 100%;
-                                    height: 60px;
-                                    object-fit: cover;
-                                    border-radius: 4px;
-                                    border: 1px solid rgba(124,58,237,0.3);
-                                    display: block;
-                                    transition: all 0.2s;
-                                " alt="Exit"
-                                   onmouseover="this.style.transform='scale(1.05)'; this.style.borderColor='rgba(124,58,237,0.6)'"
-                                   onmouseout="this.style.transform='scale(1)'; this.style.borderColor='rgba(124,58,237,0.3)'">
-                            </div>
+                        ${hasExitShot ? `
+                            <button type="button" style="
+                                flex: 1; cursor: pointer; border-radius: 4px;
+                                border: 1px solid rgba(96,165,250,0.35);
+                                background: rgba(96,165,250,0.08); color: #93c5fd;
+                                font-size: 10px; padding: 6px 8px;
+                            " onclick="event.stopPropagation(); window.chart.orderManager.showTradeScreenshotById('${String(tradeId).replace(/'/g, '')}', 'exit', 'Exit Screenshot')">
+                                📸 Exit preview
+                            </button>
                         ` : ''}
                     </div>
                 ` : ''}
@@ -7966,7 +8059,7 @@ class OrderManager {
                             font-weight: 600;
                         ">${rMultiple > 0 ? '+' : ''}${rMultiple}R</span>` : ''}
                         ${hasNotes ? '<span style="color: #7c3aed; font-size: 11px;">📝</span>' : ''}
-                        ${trade.entryScreenshot || trade.exitScreenshot ? '<span style="color: #60a5fa; font-size: 11px;">📸</span>' : ''}
+                        ${hasEntryShot || hasExitShot ? '<span style="color: #60a5fa; font-size: 11px;">📸</span>' : ''}
                     </div>
                     <span style="color: #787b86; font-size: 9px;">Click for details →</span>
                 </div>

@@ -380,158 +380,111 @@
     }
 
     /**
-     * Add a chart by spawning an iframe.
-     * @param {{id:string, symbol:string, tf:string, days?:number}} cfg
-     * @param {HTMLElement} mountEl  - the cell element to mount the iframe into
+     * @deprecated Iframe multichart removed. Use addInProcChart.
+     * Kept as a thin alias so older callers fail loudly instead of spawning iframes.
      */
     MultichartManager.prototype.addChart = function (cfg, mountEl) {
-        if (this.charts.has(cfg.id)) {
-            this._log('warn', 'addChart: id already present: ' + cfg.id);
-            return;
-        }
-        const params = new URLSearchParams();
-        params.set('id', cfg.id);
-        params.set('tf', cfg.tf || '1m');
-        if (cfg.verbose) params.set('verbose', '1');
-
-        // v10: shell remembers the last broadcast file id; pass it as URL
-        // param so newly-spawned iframes load the same file by default.
-        // Each iframe also has its own per-panel file picker the user can
-        // change after init.
-        //
-        // v10.5.0 (Phase 6.4 session restore): per-panel `cfg.fileId` from
-        // a saved session takes PRIORITY over the broadcast id. Same for
-        // `cfg.restoreStartSec` / `cfg.restoreEndSec`, which the iframe
-        // applies as its initial visible range once data is loaded. None
-        // of these are price-axis fields, by design — the original-bug
-        // guard is preserved.
+        this._log('error', 'addChart(iframe) removed — use addInProcChart for ' + (cfg && cfg.id));
         try {
-            const rd = (typeof global.__multichartRealData === 'function')
-                ? global.__multichartRealData()
-                : null;
-            const effectiveFileId = cfg.fileId || (rd && rd.fileId) || null;
-            if (effectiveFileId) {
-                params.set('fileId', String(effectiveFileId));
-            }
+            this.onChartBootFailed(cfg && cfg.id, 'iframe multichart removed; use in-proc panels', null);
         } catch (_) {}
-        if (Number.isFinite(cfg.restoreStartSec) && Number.isFinite(cfg.restoreEndSec)
-            && cfg.restoreEndSec > cfg.restoreStartSec) {
-            params.set('restoreStart', String(Math.floor(cfg.restoreStartSec)));
-            params.set('restoreEnd',   String(Math.floor(cfg.restoreEndSec)));
-        }
+    };
 
-        // Per-cell loading overlay (diagnostic sandbox only). Production V9 grid
-        // uses silentPanelBoot — no visible overlay, TradingView-style.
-        let overlay = null;
-        if (!this.silentPanelBoot) {
-            overlay = document.createElement('div');
-            overlay.className = 'loading-overlay';
-            overlay.innerHTML =
-                '<div class="id">' + cfg.id + '</div>' +
-                '<div>Loading panel — pick a file…</div>' +
-                '<small>iframe: pending — bridge: pending</small>';
-            mountEl.appendChild(overlay);
+    /**
+     * Register a same-document peer Chart (tiles B/C/D). No iframe.
+     *
+     * @param {object} cfg
+     * @param {{deliver:Function, readVisibleTimeRange?:Function, refreshSyncFlags?:Function}} bridge
+     * @param {{chart:object, rootEl?:HTMLElement, cmdApply?:Function, cmdApplyMsg?:Function}} inProc
+     */
+    MultichartManager.prototype.addInProcChart = function (cfg, bridge, inProc) {
+        if (this.charts.has(cfg.id)) {
+            this._log('warn', 'addInProcChart: id already present: ' + cfg.id);
+            return this.charts.get(cfg.id);
         }
-
-        const frame = document.createElement('iframe');
-        if (this.iframeSrcBuilder) {
-            try {
-                frame.src = this.iframeSrcBuilder(cfg, params);
-            } catch (e) {
-                this._log('error', 'iframeSrcBuilder threw for ' + cfg.id + ': ' + (e && e.message || e));
-                frame.src = 'about:blank';
-            }
-        } else {
-            frame.src = 'chart-host.html?' + params.toString();
+        if (!bridge || typeof bridge.deliver !== 'function') {
+            throw new Error('addInProcChart: bridge.deliver is required');
         }
-        frame.title = 'Chart ' + cfg.id;
-        frame.setAttribute('data-chart-id', cfg.id);
-        // No `sandbox` attribute — iframe is same-origin (file:// or local
-        // dev server), and chart.js needs unrestricted scripts. The
-        // postMessage allowlist is the security boundary here.
-        frame.style.cssText = 'width:100%;height:100%;border:0;display:block;background:#000000;';
-        if (this.silentPanelBoot) {
-            frame.style.opacity = '0';
+        if (!inProc || !inProc.chart) {
+            throw new Error('addInProcChart: inProc.chart is required');
         }
-        const self = this;
-        // Panel iframes each boot the full dist-v9 stack (deferred scripts +
-        // React + chart.js). With 3–4 panels, parallel CPU/network contention
-        // can push `window.chart` well past 5s after the iframe `load` event
-        // even though init is still healthy — embed-bridge polls up to 30s.
-        var BRIDGE_READY_TIMEOUT_MS = 30000;
-        frame.addEventListener('load', function () {
-            scheduleIframeBrandSuppression(frame);
-            self._log('info', 'iframe loaded: ' + cfg.id + ' (waiting for bridge-ready…)');
-            if (overlay) {
-                const small = overlay.querySelector('small');
-                if (small) small.textContent = 'iframe: LOADED — bridge: pending (up to '
-                    + Math.round(BRIDGE_READY_TIMEOUT_MS / 1000) + 's)';
-            }
-            setTimeout(function () {
-                const c = self.charts.get(cfg.id);
-                if (c && !c.ready) {
-                    const reason = 'bridge never reported ready within '
-                        + Math.round(BRIDGE_READY_TIMEOUT_MS / 1000) + 's '
-                        + '(chart.js init stalled or failed)';
-                    self._log('error', 'TIMEOUT: ' + cfg.id + ' iframe loaded but '
-                        + reason + ' — open the iframe URL in a new tab to inspect its console: ' + frame.src);
-                    if (overlay) {
-                        const sm = overlay.querySelector('small');
-                        if (sm) sm.textContent = 'iframe: LOADED — bridge: TIMEOUT (no ready after '
-                            + Math.round(BRIDGE_READY_TIMEOUT_MS / 1000) + 's)';
-                    }
-                    try { self.onChartBootFailed(cfg.id, reason, frame.src); } catch (_) {}
-                }
-            }, BRIDGE_READY_TIMEOUT_MS);
-        });
-        frame.addEventListener('error', function () {
-            self._log('error', 'iframe FAILED to load: ' + cfg.id + ' src=' + frame.src);
-            if (overlay) {
-                const small = overlay.querySelector('small');
-                if (small) small.textContent = 'iframe: LOAD FAILED';
-            }
-            try { self.onChartBootFailed(cfg.id, 'iframe failed to load', frame.src); } catch (_) {}
-        });
-        mountEl.appendChild(frame);
-
-        this.charts.set(cfg.id, {
+        const entry = {
             id:      cfg.id,
             cfg:     cfg,
-            frame:   frame,
-            overlay: overlay,
-            ready:   false,
-            state:   { symbol: '—', timeframe: cfg.tf, candleCount: 0 },
-            mountEl: mountEl,
-        });
-        this._log('info', 'addChart ' + cfg.id + ' (tf=' + (cfg.tf || '?') + ')');
+            frame:   null,
+            host:    false,
+            inProc:  true,
+            chartInstance: inProc.chart,
+            rootEl:  inProc.rootEl || null,
+            directDeliver: bridge.deliver,
+            directRead: (typeof bridge.readVisibleTimeRange === 'function')
+                ? bridge.readVisibleTimeRange
+                : null,
+            bridgeRefreshSync: (typeof bridge.refreshSyncFlags === 'function')
+                ? bridge.refreshSyncFlags
+                : null,
+            directCmdApply: (typeof inProc.cmdApply === 'function') ? inProc.cmdApply : null,
+            directCmdApplyMsg: (typeof inProc.cmdApplyMsg === 'function') ? inProc.cmdApplyMsg : null,
+            overlay: null,
+            ready:   true,
+            state:   {
+                symbol: (inProc.chart.currentSymbol || inProc.chart.currentFileId || '—'),
+                timeframe: cfg.tf || inProc.chart.currentTimeframe || '?',
+                candleCount: Array.isArray(inProc.chart.data) ? inProc.chart.data.length : 0,
+            },
+            mountEl: inProc.rootEl || null,
+        };
+        this.charts.set(cfg.id, entry);
+        this._log('info', 'addInProcChart ' + cfg.id + ' (in-process; ' + this.charts.size + ' total)');
+        try { this.onChartReady(cfg.id); } catch (_) {}
+        const self = this;
+        setTimeout(function () {
+            self._scheduleInitialSyncToChart(entry);
+            try { self.onPanelCacheReady(cfg.id); } catch (_) {}
+        }, 0);
+        return entry;
     };
 
     MultichartManager.prototype.removeChart = function (id) {
         const c = this.charts.get(id);
         if (!c) return;
         if (c.host) {
-            // Host charts are not iframes — never tear down their DOM.
-            // The parent owns the chartWrapper element.
+            // Host charts are not owned by the manager — never tear down their DOM.
             this.charts.delete(id);
             this._log('info', 'removeChart ' + id + ' (host — DOM left intact)');
             return;
         }
-        try { c.frame.remove(); } catch (_) {}
+        if (c.inProc) {
+            try {
+                if (c.chartInstance && typeof c.chartInstance.destroy === 'function') {
+                    c.chartInstance.destroy();
+                }
+            } catch (_) {}
+            try {
+                if (c.rootEl && c.rootEl.parentNode) c.rootEl.parentNode.removeChild(c.rootEl);
+            } catch (_) {}
+            this.charts.delete(id);
+            this._log('info', 'removeChart ' + id + ' (in-proc destroyed)');
+            return;
+        }
+        try { if (c.frame) c.frame.remove(); } catch (_) {}
         this.charts.delete(id);
         this._log('info', 'removeChart ' + id);
     };
 
-  /** Reveal iframe after silent boot (data cloned from host). */
+  /** Reveal panel after silent boot (in-proc root or legacy iframe). */
     MultichartManager.prototype.showPanelFrame = function (id) {
         const c = this.charts.get(id);
-        if (!c || c.host || !c.frame) return;
+        if (!c || c.host) return;
+        const surface = c.rootEl || c.frame;
+        if (!surface) return;
         cb01MountSigManagerRecord(
             c,
             'multichart-manager.js:MultichartManager.showPanelFrame:before',
             'sync'
         );
         let alreadyVisible = false;
-        try { alreadyVisible = c.frame.style.opacity === '1'; } catch (_) {}
+        try { alreadyVisible = surface.style.opacity === '1'; } catch (_) {}
         let revealAfter = 0;
         try {
             if (typeof window !== 'undefined' && Number.isFinite(window.__multichartBootRevealAfter)) {
@@ -549,7 +502,7 @@
             setTimeout(function () { self.showPanelFrame(id); }, waitMs);
             return;
         }
-        try { c.frame.style.opacity = '1'; } catch (_) {}
+        try { surface.style.opacity = '1'; } catch (_) {}
         cb01MountSigManagerRecord(
             c,
             'multichart-manager.js:MultichartManager.showPanelFrame:after',
@@ -573,6 +526,8 @@
     };
 
     MultichartManager.prototype._scheduleInitialSyncToChart = function (sourceChart) {
+        // Host tile A is the sync authority — never push "initial sync" onto itself.
+        // In-proc peers (and legacy iframes) do get a one-shot snap from A.
         if (!sourceChart || sourceChart.host) return;
         const self = this;
         const run = function () {
@@ -832,7 +787,7 @@
      */
     MultichartManager.prototype.sendCommandNoReply = function (panelId, cmd, args) {
         const c = this.charts.get(panelId);
-        if (!c || c.host || !c.frame || !c.frame.contentWindow) return;
+        if (!c || c.host) return;
         const msg = {
             type:   'panel-cmd',
             target: panelId,
@@ -840,6 +795,18 @@
             args:   args || {},
         };
         try {
+            if (c.inProc) {
+                if (typeof c.directCmdApplyMsg === 'function') {
+                    c.directCmdApplyMsg(msg);
+                    return;
+                }
+                if (typeof c.directCmdApply === 'function') {
+                    c.directCmdApply(cmd, args || {});
+                    return;
+                }
+                return;
+            }
+            if (!c.frame || !c.frame.contentWindow) return;
             const win = c.frame.contentWindow;
             if (win && typeof win.__panelCmdApply === 'function') {
                 win.__panelCmdApply(msg);
@@ -918,6 +885,12 @@
                 reject(new Error('host panel does not accept panel-cmd; use direct call'));
                 return;
             }
+            if (c.inProc && typeof c.directCmdApply === 'function') {
+                Promise.resolve()
+                    .then(function () { return c.directCmdApply(cmd, args || {}); })
+                    .then(resolve, reject);
+                return;
+            }
             if (!self._pendingCmds) self._pendingCmds = new Map();
             const requestId = 'cmd-' + Date.now() + '-' + (Math.random() * 1e6 | 0).toString(16);
             const timeout = setTimeout(function () {
@@ -941,6 +914,10 @@
                 requestId: requestId,
             };
             try {
+                if (!c.frame || !c.frame.contentWindow) {
+                    reject(new Error('panel has no frame: ' + panelId));
+                    return;
+                }
                 const win = c.frame.contentWindow;
                 if (win && typeof win.__panelCmdApply === 'function') {
                     win.__panelCmdApply(msg);
