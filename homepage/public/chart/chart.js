@@ -1530,6 +1530,16 @@ class Chart {
                     this.showChartContextMenu(e.clientX, e.clientY, e.offsetX, e.offsetY);
                 }
             });
+            // In-proc peers are isPanel=true so they skipped OHLC init above.
+            if (this._multichartInProc) {
+                try { this.updateChartOHLCSymbol(this.currentSymbol || 'CHART'); } catch (_) {}
+                try {
+                    if (!this._crosshairOverlaysEnsured) {
+                        this._getCrosshairOverlayElements();
+                        this._crosshairOverlaysEnsured = true;
+                    }
+                } catch (_) {}
+            }
         }
         
         // Initialize Drawing Tools Manager
@@ -1542,8 +1552,10 @@ class Chart {
         } else {
             // Panels get their own drawing manager but share replay/order systems
             this.initDrawingTools();
-            
-            // Panels will reference the main chart's replay and order systems
+            // In-proc peers need their own ReplaySystem (passive mirror / independent).
+            if (this._multichartInProc && typeof this.initReplaySystem === 'function') {
+                try { this.initReplaySystem(); } catch (_rsInit) { /* ignore */ }
+            }
         }
         
         // Initialize Indicators system
@@ -18613,12 +18625,28 @@ class Chart {
         if (!container) {
             return { container: null, vLine: null, hLine: null, priceLabel: null, timeLabel: null };
         }
+        // In-proc peers historically omitted these nodes — create on demand so
+        // sync/paint have a target (matches panel-managerv2 markup).
+        const ensure = (cls) => {
+            let el = null;
+            try { el = container.querySelector('.' + cls); } catch (_) { el = null; }
+            if (el) return el;
+            try {
+                el = document.createElement('div');
+                el.className = cls;
+                el.style.cssText = 'display:none;';
+                container.appendChild(el);
+                return el;
+            } catch (_) {
+                return null;
+            }
+        };
         return {
             container,
-            vLine: container.querySelector('.crosshair-vertical'),
-            hLine: container.querySelector('.crosshair-horizontal'),
-            priceLabel: this._queryChartOverlayBadge(container, 'price-label'),
-            timeLabel: this._queryChartOverlayBadge(container, 'time-label'),
+            vLine: ensure('crosshair-vertical'),
+            hLine: ensure('crosshair-horizontal'),
+            priceLabel: ensure('price-label'),
+            timeLabel: ensure('time-label'),
         };
     }
 

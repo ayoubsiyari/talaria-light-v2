@@ -190,24 +190,42 @@
                         const replayTs = Number.isFinite(Number(args.replayTimestamp))
                             ? Number(args.replayTimestamp)
                             : Number(host && host.replaySystem && host.replaySystem.replayTimestamp);
-                        const useMc = !!(ch.isBacktestMode || ch.backtestingSession)
-                            && typeof ch.loadMultichartPanelFile === 'function';
-                        const p = useMc
-                            ? ch.loadMultichartPanelFile(fid, {
+                        // Prefer multichart load APIs whenever available — gating on
+                        // backtestingSession left peers on loadFileData without
+                        // symbol/OHLC/replay master seeding.
+                        let p;
+                        if (typeof ch.loadMultichartPanelFile === 'function') {
+                            p = ch.loadMultichartPanelFile(fid, {
                                 force: !!args.force,
                                 replayTimestamp: Number.isFinite(replayTs) ? replayTs : undefined,
                                 symbol: args.symbol,
-                            })
-                            : (typeof ch.loadMultichartPanelFromHost === 'function'
-                                && (ch.isBacktestMode || ch.backtestingSession))
-                                ? ch.loadMultichartPanelFromHost({
-                                    fileId: fid,
-                                    force: !!args.force,
-                                    replayTimestamp: Number.isFinite(replayTs) ? replayTs : undefined,
-                                    symbol: args.symbol,
-                                })
-                                : ch.loadFileData(fid);
-                        if (p && typeof p.then === 'function') return p.then(function () { return null; });
+                            });
+                        } else if (typeof ch.loadMultichartPanelFromHost === 'function') {
+                            p = ch.loadMultichartPanelFromHost({
+                                fileId: fid,
+                                force: !!args.force,
+                                replayTimestamp: Number.isFinite(replayTs) ? replayTs : undefined,
+                                symbol: args.symbol,
+                            });
+                        } else {
+                            p = ch.loadFileData(fid);
+                        }
+                        const afterLoad = function () {
+                            try {
+                                if (args.symbol && !ch.currentSymbol) ch.currentSymbol = String(args.symbol);
+                                if (typeof ch.updateChartOHLCSymbol === 'function') {
+                                    ch.updateChartOHLCSymbol(ch.currentSymbol || args.symbol || 'CHART');
+                                }
+                                const last = Array.isArray(ch.data) && ch.data.length
+                                    ? ch.data[ch.data.length - 1] : null;
+                                if (last && typeof ch.updateOHLCFromCandle === 'function') {
+                                    ch.updateOHLCFromCandle(last);
+                                }
+                            } catch (_) { /* ignore */ }
+                            return null;
+                        };
+                        if (p && typeof p.then === 'function') return p.then(afterLoad);
+                        afterLoad();
                         return Promise.resolve(null);
                     }
                     case 'setChartType': {
@@ -363,7 +381,24 @@
                         if (typeof args.mode === 'string') pendingMode = args.mode;
                         ch._multichartPassivePlayActive = true;
                         const rs = ensureReplay(ch);
+                        const host = hostChartOf(ch);
+                        const hostTs = Number(host && host.replaySystem && host.replaySystem.replayTimestamp);
+                        const argTs = Number(args.timestamp);
+                        const playTs = Number.isFinite(argTs) ? argTs
+                            : (Number.isFinite(hostTs) ? hostTs : NaN);
+                        softActivatePeerReplay(ch, rs, playTs);
                         if (rs && !rs.userHasPanned) rs.autoScrollEnabled = true;
+                        // Immediate frame so peers don't sit idle until the next rAF.
+                        if (Number.isFinite(playTs)) {
+                            applyReplayFrame(ch, {
+                                timestamp: playTs,
+                                isPlaying: true,
+                                speed: pendingSpeed,
+                                mode: pendingMode,
+                                hostFileId: host && host.currentFileId != null
+                                    ? String(host.currentFileId) : undefined,
+                            });
+                        }
                         return Promise.resolve(null);
                     }
                     case 'replayPause': {

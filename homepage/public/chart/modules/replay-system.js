@@ -8248,10 +8248,8 @@ class ReplaySystem {
                 let parentTf = '';
                 let myTf = '';
                 try {
-                    const parent = (typeof window !== 'undefined' && window.parent
-                        && window.parent !== window)
-                        ? window.parent.chart
-                        : null;
+                    // In-proc peers: window.parent === window — use host resolver.
+                    const parent = this._mirrorResolveHostChart(chart);
                     parentTf = parent
                         ? String(parent.currentTimeframe || '').toLowerCase().trim()
                         : '';
@@ -8259,16 +8257,17 @@ class ReplaySystem {
                         ? String(chart.currentTimeframe || '').toLowerCase().trim()
                         : '';
                 } catch (_e) { /* ignore */ }
-                if (parentTf && myTf && parentTf !== myTf) {
-                    return false;
+                if (!(parentTf && myTf && parentTf !== myTf)) {
+                    if (typeof chart._syncReplayMasterFromParentIfCovers === 'function'
+                        && chart._syncReplayMasterFromParentIfCovers(ts)
+                        && this._tryMirrorFrameFromParentData(chart, detail, ts, anim, hasAnim)) {
+                        this._applyCanonicalReplayMarkFromDetail(detail);
+                        return true;
+                    }
                 }
-                if (typeof chart._syncReplayMasterFromParentIfCovers === 'function'
-                    && chart._syncReplayMasterFromParentIfCovers(ts)
-                    && this._tryMirrorFrameFromParentData(chart, detail, ts, anim, hasAnim)) {
-                    this._applyCanonicalReplayMarkFromDetail(detail);
-                    return true;
-                }
-                return false;
+                // Fall through to tip/slice path. Returning false here froze
+                // in-proc peers whenever the host-share fast path missed
+                // (TF change, brief empty host data, mixed cadence).
             }
 
             const formTs = Number(anim.t);

@@ -951,7 +951,9 @@ function panelIndexForTileId(tileId) {
     const id = String(tileId || "").toUpperCase();
     if (id === "A" || id === "") return 0;
     const code = id.charCodeAt(0);
-    if (code >= 65 && code <= 90) return code - 64; // B→1, C→2, …
+    // A=65 → 0 (handled above). B=66 → 1, C=67 → 2 (was code-64 → B=2, which
+    // mismatched panel-managerv2 and left chartSymbol1 unused).
+    if (code >= 65 && code <= 90) return code - 65;
     const n = Number(id);
     return Number.isFinite(n) ? n : 1;
 }
@@ -1015,12 +1017,35 @@ function buildInProcPanelDom(cellEl, panelId) {
         <div class="ohlc-body"><div class="ohlc-indicators" id="ohlcIndicators${panelIndex}"></div></div>
     `;
 
+    // Crosshair overlays (required — updateCrosshair only styles existing nodes).
+    for (const cls of ["crosshair-vertical", "crosshair-horizontal", "price-label", "time-label"]) {
+        const el = document.createElement("div");
+        el.className = cls;
+        el.style.cssText = "display:none;";
+        chartContainer.appendChild(el);
+    }
+
     chartContainer.appendChild(canvas);
     chartContainer.appendChild(svg);
     chartContainer.appendChild(ohlcInfo);
     root.appendChild(chartContainer);
     cellEl.appendChild(root);
     return { root, canvas, svg, panelIndex, chartContainer };
+}
+
+/** Refresh peer legend after load / TF mirror (symbol + last candle OHLC). */
+function refreshInProcPeerOhlc(ch) {
+    if (!ch) return;
+    try {
+        const sym = ch.currentSymbol || "CHART";
+        if (typeof ch.updateChartOHLCSymbol === "function") ch.updateChartOHLCSymbol(sym);
+        const last = Array.isArray(ch.data) && ch.data.length
+            ? ch.data[ch.data.length - 1]
+            : null;
+        if (last && typeof ch.updateOHLCFromCandle === "function") {
+            ch.updateOHLCFromCandle(last);
+        }
+    } catch (_) { /* ignore */ }
 }
 
 function readUrlChartMode() {
@@ -1397,7 +1422,18 @@ function flushIframeChartsAfterBootReveal(cellRefs, panelIds, opts = {}) {
             try { resizeIframeInCell(cell); } catch (_) {}
             try {
                 const ifr = cell.querySelector("iframe");
-                const ch = ifr && ifr.contentWindow && ifr.contentWindow.chart;
+                let ch = ifr && ifr.contentWindow && ifr.contentWindow.chart;
+                if (!ch) {
+                    const root = cell.querySelector(".multichart-inproc-panel");
+                    const pid = (root && root.dataset && root.dataset.panelId) || id;
+                    if (typeof window !== "undefined" && window.__multichartGrid
+                        && typeof window.__multichartGrid.getChartForPanelId === "function") {
+                        try { ch = window.__multichartGrid.getChartForPanelId(pid); } catch (_) {}
+                    }
+                    if (!ch && window.__talariaCharts instanceof Map) {
+                        ch = window.__talariaCharts.get(pid) || null;
+                    }
+                }
                 if (!ch) continue;
                 // Unlock settle so post-reveal correction is not ignored.
                 try { ch._multichartViewportSettleUntil = 0; } catch (_) {}
@@ -2027,35 +2063,39 @@ function normalizeIframeStyles(container) {
 function resizeIframeInCell(cell) {
     if (!cell) return;
     const ifr = cell.querySelector("iframe");
-    if (!ifr) return;
-    ifr.style.position = "";
-    ifr.style.left = "";
-    ifr.style.top = "";
-    ifr.style.width = "100%";
-    ifr.style.height = "100%";
-    try {
-        const ch = ifr.contentWindow && ifr.contentWindow.chart;
-        if (ch && typeof ch.resize === "function") {
-            const oldW = ch.w;
-            const oldH = ch.h;
-            ch._lastResizeDpr = 0;
-            ch.resize();
-            const bootLocked = isMultichartBootSettling()
-                || (ch._multichartBootViewportPositioned
-                    && Number.isFinite(ch._multichartViewportSettleUntil)
-                    && performance.now() < ch._multichartViewportSettleUntil
-                    && typeof ch._countVisiblePlotBars === "function"
-                    && ch._countVisiblePlotBars() > 0);
-            if (!bootLocked) {
-                if (typeof ch._syncMultichartViewportFromHost === "function") {
-                    try { ch._syncMultichartViewportFromHost({ render: false }); } catch (_) {}
-                } else if (typeof ch._realignMultichartViewportAfterResize === "function") {
-                    try { ch._realignMultichartViewportAfterResize(oldW, oldH); } catch (_) {}
+    if (ifr) {
+        ifr.style.position = "";
+        ifr.style.left = "";
+        ifr.style.top = "";
+        ifr.style.width = "100%";
+        ifr.style.height = "100%";
+        try {
+            const ch = ifr.contentWindow && ifr.contentWindow.chart;
+            if (ch && typeof ch.resize === "function") {
+                const oldW = ch.w;
+                const oldH = ch.h;
+                ch._lastResizeDpr = 0;
+                ch.resize();
+                const bootLocked = isMultichartBootSettling()
+                    || (ch._multichartBootViewportPositioned
+                        && Number.isFinite(ch._multichartViewportSettleUntil)
+                        && performance.now() < ch._multichartViewportSettleUntil
+                        && typeof ch._countVisiblePlotBars === "function"
+                        && ch._countVisiblePlotBars() > 0);
+                if (!bootLocked) {
+                    if (typeof ch._syncMultichartViewportFromHost === "function") {
+                        try { ch._syncMultichartViewportFromHost({ render: false }); } catch (_) {}
+                    } else if (typeof ch._realignMultichartViewportAfterResize === "function") {
+                        try { ch._realignMultichartViewportAfterResize(oldW, oldH); } catch (_) {}
+                    }
                 }
+                if (typeof ch.render === "function") ch.render();
             }
-            if (typeof ch.render === "function") ch.render();
-        }
-    } catch (_) {}
+        } catch (_) {}
+        return;
+    }
+    // In-proc peer: ResizeObserver previously no-op'd (iframe-only).
+    try { resizeInProcPanelsInContainer(cell); } catch (_) {}
 }
 
 function resizeInProcPanelsInContainer(container) {
@@ -3034,6 +3074,7 @@ export default function MultichartGrid({
                         })
                         .then(() => {
                             if (cancelled) return;
+                            refreshInProcPeerOhlc(peerChart);
                             const fn = markPanelDataReadyRef.current;
                             if (typeof fn === "function") {
                                 try { fn(tile.id, { immediate: true }); } catch (_) {}
