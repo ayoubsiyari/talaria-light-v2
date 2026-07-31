@@ -3948,36 +3948,40 @@ export default function MultichartGrid({
         if (typeof window === "undefined") return;
 
         const onReplayTick = (ev) => {
-            const mgr = managerRef.current;
-            if (!mgr) return;
-            // During play, iframes mirror via replayMultichartFrame — replayTick
-            // seeks to a closed bar and can desync / stall tick animation.
-            const hostRs = window.chart && window.chart.replaySystem;
-            if (hostRs && hostRs.isActive && hostRs.isPlaying) return;
-            const ts = ev && ev.detail && ev.detail.timestamp;
-            if (!Number.isFinite(ts)) return;
-            const idx = ev.detail && ev.detail.currentIndex;
-            const dedupe = Number.isFinite(idx) ? `${ts}:${idx}` : String(ts);
-            if (dedupe === replayStateRef.current.lastReplayDedupe) return;
-            replayStateRef.current.lastReplayDedupe = dedupe;
-            replayStateRef.current.lastBroadcastTs = ts;
-            const cmd = replayStateRef.current.everEntered ? "replayTick" : "replayEnter";
-            replayStateRef.current.everEntered = true;
-            for (const c of mgr.charts.values()) {
-                if (!c || c.host) continue;
-                sendPanelCmd(mgr, c.id, cmd, { timestamp: ts });
-            }
-            // Pause/scrub: host-owned coalesced runtime P&L fan-out (no iframe ticks).
-            if (orderMcPnlHubV1Enabled()) {
-                try {
-                    const hom = window.chart && window.chart.orderManager;
-                    const live = ((hom && hom.openPositions) || []).length
-                        + ((hom && hom.pendingOrders) || []).length;
-                    if (live > 0 && typeof window.__multichartScheduleHostPnlFanout === "function") {
-                        window.__multichartScheduleHostPnlFanout();
-                    }
-                } catch (_) { /* ignore */ }
-            }
+            try {
+                const mgr = managerRef.current;
+                if (!mgr) return;
+                // During play, iframes mirror via replayMultichartFrame — replayTick
+                // seeks to a closed bar and can desync / stall tick animation.
+                const hostRs = window.chart && window.chart.replaySystem;
+                if (hostRs && hostRs.isActive && hostRs.isPlaying) return;
+                const ts = ev && ev.detail && ev.detail.timestamp;
+                if (!Number.isFinite(ts)) return;
+                const idx = ev.detail && ev.detail.currentIndex;
+                const dedupe = Number.isFinite(idx) ? `${ts}:${idx}` : String(ts);
+                if (dedupe === replayStateRef.current.lastReplayDedupe) return;
+                replayStateRef.current.lastReplayDedupe = dedupe;
+                replayStateRef.current.lastBroadcastTs = ts;
+                const cmd = replayStateRef.current.everEntered ? "replayTick" : "replayEnter";
+                replayStateRef.current.everEntered = true;
+                for (const c of mgr.charts.values()) {
+                    if (!c || c.host) continue;
+                    try {
+                        sendPanelCmd(mgr, c.id, cmd, { timestamp: ts });
+                    } catch (_) { /* one peer must not kill virtual-time fan-out */ }
+                }
+                // Pause/scrub: host-owned coalesced runtime P&L fan-out (no iframe ticks).
+                if (orderMcPnlHubV1Enabled()) {
+                    try {
+                        const hom = window.chart && window.chart.orderManager;
+                        const live = ((hom && hom.openPositions) || []).length
+                            + ((hom && hom.pendingOrders) || []).length;
+                        if (live > 0 && typeof window.__multichartScheduleHostPnlFanout === "function") {
+                            window.__multichartScheduleHostPnlFanout();
+                        }
+                    } catch (_) { /* ignore */ }
+                }
+            } catch (_) { /* ignore */ }
         };
 
         window.addEventListener("replayVirtualTimeChanged", onReplayTick);

@@ -37987,6 +37987,8 @@ class Chart {
         // Auto-fix stale dimensions: compare the parent wrapper size (which CSS
         // already expanded) against the canvas/chart internal w/h.  When they
         // diverge a layout change happened and resize() hasn't caught up yet.
+        // In-proc peers can receive crosshair sync before canvas is mounted.
+        if (!this.canvas) return;
         const _ctrEl = this.canvas.parentElement;
             if (_ctrEl) {
             const _cR = _ctrEl.getBoundingClientRect();

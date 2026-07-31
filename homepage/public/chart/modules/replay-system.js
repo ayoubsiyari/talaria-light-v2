@@ -7771,7 +7771,14 @@ class ReplaySystem {
             && typeof chart._isMultichartBootViewportLocked === 'function'
             && chart._isMultichartBootViewportLocked();
 
-        if (!lightPass && Array.isArray(chart.data) && chart.data.length > 0 && !bootLocked) {
+        // In-proc peers use lightPass but have no eased-follow owner — still
+        // recover viewport when every candle is outside the tile (common after
+        // sharing host series by ref into a differently-sized cell).
+        const isInProcPeer = typeof chart._isMultichartInProcPanel === 'function'
+            && chart._isMultichartInProcPanel();
+        const runViewportPass = (!lightPass || isInProcPeer)
+            && Array.isArray(chart.data) && chart.data.length > 0 && !bootLocked;
+        if (runViewportPass) {
             const m = chart.margin || { l: 60, r: 70 };
             const plotW = Math.max(1, (Number(chart.w) || 320) - m.l - m.r);
             const cs = chart.getCandleSpacing
@@ -7988,9 +7995,13 @@ class ReplaySystem {
                 // restores the old quantized write in this mirror path.
                 const hostPlaying = !!(detail && detail.isPlaying)
                     || chart._multichartPassivePlayActive === true;
-                // Only defer the mirror paint when eased follow will own X+render.
-                // If the user panned this tile, follow is off — keep the mirror paint.
+                // Eased follow lived in the removed iframe panel-cmd-bridge.
+                // In-proc peers have no eased owner — never skip their mirror paint
+                // or they stay on "Loading chart…" / empty viewport forever.
+                const isInProcPeer = typeof chart._isMultichartInProcPanel === 'function'
+                    && chart._isMultichartInProcPanel();
                 const deferPlayXToEased = hostPlaying
+                    && !isInProcPeer
                     && !rangeSyncOn
                     && !this.userHasPanned
                     && !(typeof window !== 'undefined'
@@ -8506,9 +8517,11 @@ class ReplaySystem {
     _dispatchReplayVirtualTimeChanged(displayTs) {
         if (!Number.isFinite(displayTs)) return;
         try {
+            if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
             const sym = this.chart && this.chart.currentSymbol
                 ? String(this.chart.currentSymbol)
                 : '';
+            // Listeners can throw; isolate so one bad peer/listener cannot kill play.
             window.dispatchEvent(new CustomEvent('replayVirtualTimeChanged', {
                 detail: {
                     timestamp: displayTs,

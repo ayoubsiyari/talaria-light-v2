@@ -17,19 +17,44 @@
         return (global && global.chart) || null;
     }
 
+    function softActivatePeerReplay(ch, rs, ts) {
+        if (!rs) return;
+        // Never call enterReplayMode(number) — it treats the timestamp as options
+        // and ignores the playhead. Prefer a proper enter when bars exist; otherwise
+        // soft-activate so applyMultichartMirrorFrame can share host series.
+        if (rs.isActive) return;
+        const hasBars = Array.isArray(ch && ch.rawData) && ch.rawData.length > 0;
+        if (hasBars && typeof rs.enterReplayMode === 'function') {
+            try {
+                rs.enterReplayMode({
+                    preservePlayhead: true,
+                    initialReplayTimestamp: Number.isFinite(ts) ? ts : undefined,
+                });
+            } catch (_) { /* fall through */ }
+        }
+        if (!rs.isActive) rs.isActive = true;
+        if (!Array.isArray(rs.fullRawData) || !rs.fullRawData.length) {
+            try {
+                const host = hostChartOf(ch);
+                const hrs = host && host.replaySystem;
+                if (hrs && Array.isArray(hrs.fullRawData) && hrs.fullRawData.length) {
+                    rs.fullRawData = hrs.fullRawData;
+                } else if (Array.isArray(ch._panelFullRawData) && ch._panelFullRawData.length) {
+                    rs.fullRawData = ch._panelFullRawData;
+                } else if (Array.isArray(ch.rawData) && ch.rawData.length) {
+                    rs.fullRawData = ch.rawData;
+                }
+            } catch (_) { /* ignore */ }
+        }
+        if (Number.isFinite(ts)) rs.replayTimestamp = ts;
+    }
+
     function applyReplayFrame(ch, args) {
         if (!ch || !args || typeof args !== 'object') return false;
         const rs = ensureReplay(ch);
         if (!rs || typeof rs.applyMultichartMirrorFrame !== 'function') return false;
-        // Frames can arrive before replayEnter settles; keep peer mirror active.
-        if (!rs.isActive) {
-            const ts = Number(args.timestamp);
-            if (Number.isFinite(ts) && typeof rs.enterReplayMode === 'function') {
-                try { rs.enterReplayMode(ts); } catch (_) { rs.isActive = true; }
-            } else {
-                rs.isActive = true;
-            }
-        }
+        const ts = Number(args.timestamp);
+        softActivatePeerReplay(ch, rs, ts);
         try {
             return !!rs.applyMultichartMirrorFrame(args);
         } catch (_) {
@@ -232,10 +257,17 @@
                         const rs = ensureReplay(ch);
                         const ts = Number(args.timestamp);
                         if (!rs || !Number.isFinite(ts)) return Promise.resolve(null);
-                        if (!rs.isActive && typeof rs.enterReplayMode === 'function') {
-                            try { rs.enterReplayMode(ts); } catch (_) {}
-                        } else if (typeof rs.goToReplayTimestamp === 'function') {
+                        softActivatePeerReplay(ch, rs, ts);
+                        if (typeof rs.goToReplayTimestamp === 'function') {
                             try { rs.goToReplayTimestamp(ts); } catch (_) {}
+                        } else if (typeof rs.applyMultichartMirrorFrame === 'function') {
+                            try {
+                                rs.applyMultichartMirrorFrame({
+                                    timestamp: ts,
+                                    isPlaying: false,
+                                    hostFileId: args.hostFileId,
+                                });
+                            } catch (_) {}
                         }
                         if (typeof ch.scheduleRender === 'function') ch.scheduleRender();
                         return Promise.resolve(null);
