@@ -5155,8 +5155,18 @@ export default function MultichartGrid({
                             return Promise.reject(new Error("chart.setTimeframe is not a function"));
                         }
                         if (!args.tf) return Promise.reject(new Error("setTimeframe: missing tf"));
-                        if (ch.currentTimeframe !== args.tf) ch.setTimeframe(args.tf);
-                        return Promise.resolve(null);
+                        if (ch.currentTimeframe === args.tf) return Promise.resolve(null);
+                        const fromHost = args.__fromHostFanout === true;
+                        ch._mcFromHostFanout = fromHost;
+                        let ret;
+                        try {
+                            ret = ch.setTimeframe(args.tf);
+                        } catch (_) {
+                            ch._mcFromHostFanout = false;
+                            return Promise.resolve(null);
+                        }
+                        return Promise.resolve(ret).then(() => null).catch(() => null)
+                            .then((v) => { ch._mcFromHostFanout = false; return v; });
                     }
                     case "setChartType": {
                         const ct = args.chartType ? String(args.chartType) : null;

@@ -3057,7 +3057,8 @@ class Chart {
      * @returns {Promise<boolean>}
      */
     async _tryMultichartEmbedBacktestTimeframeFastPath(normalizedTf) {
-        if (this._multichartMirrorHostTfSwitchIfReady(normalizedTf)) {
+        const fanoutOpts = this._mcFromHostFanout ? { fromHostFanout: true } : {};
+        if (this._multichartMirrorHostTfSwitchIfReady(normalizedTf, fanoutOpts)) {
             return true;
         }
         if (typeof this._warmBtTfCacheFromParent === 'function') {
@@ -23005,8 +23006,42 @@ class Chart {
             // must refetch native bars at the replay playhead instead.
             if (this.isBacktestMode && this.currentFileId) {
                 if (this._isMultichartEmbedPanel()) {
-                    if (this._multichartMirrorHostTfSwitchIfReady(normalizedTf)) {
+                    // Host Interval-sync fan-out: peers MUST mirror host bars.
+                    // Without fromHostFanout, finer-self-own declines mirror and
+                    // every peer falls into _multichartReplayTimeframeSwitch →
+                    // N× full-history fetch + server spike-filter on millions of
+                    // candles → tab OOM / site freeze.
+                    const fromHostFanout = !!this._mcFromHostFanout;
+                    const fanoutOpts = fromHostFanout ? { fromHostFanout: true } : {};
+                    if (this._multichartMirrorHostTfSwitchIfReady(normalizedTf, fanoutOpts)) {
                         return Promise.resolve();
+                    }
+                    if (fromHostFanout
+                        && !(typeof this._isIndependentMultichartPair === 'function'
+                            && this._isIndependentMultichartPair())) {
+                        return new Promise((resolve) => {
+                            let attempts = 0;
+                            const waitMirror = () => {
+                                attempts += 1;
+                                if (this._multichartMirrorHostTfSwitchIfReady(normalizedTf, fanoutOpts)) {
+                                    resolve();
+                                    return;
+                                }
+                                const parent = typeof this._multichartGetHostChart === 'function'
+                                    ? this._multichartGetHostChart()
+                                    : null;
+                                const hostBusy = !!(parent
+                                    && (parent._timeframeSwitching || parent._pairSwitchLoading));
+                                if ((hostBusy || attempts < 12) && attempts < 120) {
+                                    setTimeout(waitMirror, 50);
+                                    return;
+                                }
+                                Promise.resolve(this._multichartReplayTimeframeSwitch(normalizedTf))
+                                    .then(() => resolve())
+                                    .catch(() => resolve());
+                            };
+                            waitMirror();
+                        });
                     }
                     // Independent pair: client-resample from the 1m master (no refetch).
                     if (this._isIndependentMultichartPair()

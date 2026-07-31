@@ -100,11 +100,67 @@
                     case 'setTimeframe': {
                         const tf = String(args.tf || '').trim();
                         if (!tf) throw new Error('setTimeframe: missing tf');
-                        if (args.__fromHostFanout === true) ch._mcIntervalSyncOn = true;
-                        if (typeof ch.setTimeframe === 'function' && ch.currentTimeframe !== tf) {
-                            ch.setTimeframe(tf);
+                        const fromHost = args.__fromHostFanout === true;
+                        if (fromHost) ch._mcIntervalSyncOn = true;
+                        if (typeof ch.setTimeframe !== 'function' || ch.currentTimeframe === tf) {
+                            return Promise.resolve(null);
                         }
-                        return Promise.resolve(null);
+                        // Same-pair host fan-out: prefer mirror after host commit.
+                        // Never fire parallel full-history refetches (tab OOM).
+                        if (fromHost
+                            && typeof ch._multichartMirrorHostTfSwitchIfReady === 'function'
+                            && !(typeof ch._isIndependentMultichartPair === 'function'
+                                && ch._isIndependentMultichartPair())) {
+                            const tryMirror = () => {
+                                try {
+                                    return !!ch._multichartMirrorHostTfSwitchIfReady(tf, {
+                                        fromHostFanout: true,
+                                    });
+                                } catch (_) {
+                                    return false;
+                                }
+                            };
+                            if (tryMirror()) return Promise.resolve(null);
+                            return new Promise((resolve) => {
+                                let n = 0;
+                                const tick = () => {
+                                    n += 1;
+                                    if (tryMirror()) {
+                                        resolve(null);
+                                        return;
+                                    }
+                                    const host = hostChartOf(ch);
+                                    const busy = !!(host
+                                        && (host._timeframeSwitching || host._pairSwitchLoading));
+                                    if ((busy || n < 12) && n < 120) {
+                                        setTimeout(tick, 50);
+                                        return;
+                                    }
+                                    ch._mcFromHostFanout = true;
+                                    let ret;
+                                    try {
+                                        ret = ch.setTimeframe(tf);
+                                    } catch (_) {
+                                        ch._mcFromHostFanout = false;
+                                        resolve(null);
+                                        return;
+                                    }
+                                    Promise.resolve(ret).then(() => resolve(null)).catch(() => resolve(null))
+                                        .then(() => { ch._mcFromHostFanout = false; });
+                                };
+                                tick();
+                            });
+                        }
+                        ch._mcFromHostFanout = fromHost;
+                        let ret;
+                        try {
+                            ret = ch.setTimeframe(tf);
+                        } catch (_) {
+                            ch._mcFromHostFanout = false;
+                            return Promise.resolve(null);
+                        }
+                        return Promise.resolve(ret).then(() => null).catch(() => null)
+                            .then((v) => { ch._mcFromHostFanout = false; return v; });
                     }
                     case 'loadFile': {
                         mirrorHostSession(ch);
