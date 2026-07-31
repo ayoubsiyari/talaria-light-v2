@@ -1,0 +1,22 @@
+{
+  "name": "talaria-workspace",
+  "private": true,
+  "description": "Root convenience scripts; V9 live UI is built only from chart v 1.4/talaria-design (npm run build:chart-v9).",
+  "scripts": {
+    "build:chart-v9": "npm run build:live --prefix \"chart v 1.4/talaria-design\"",
+    "sync:chart-v9": "node \"chart v 1.4/talaria-design/scripts/sync-v9-to-homepage.mjs\"",
+    "dev:chart-v9": "npm run dev:live --prefix \"chart v 1.4/talaria-design\"",
+    "dev:handoff-v16": "npm run dev --prefix \"Sources Handoff/prototype_reference_v16\"",
+    "build:handoff-v16": "npm run build --prefix \"Sources Handoff/prototype_reference_v16\"",
+    "build:homepage": "npm run build --prefix homepage",
+    "build:web": "npm run build:chart-v9 && npm run build:homepage",
+    "docker:build-chart": "docker compose build trading-chart",
+    "docker:up-chart": "docker compose up -d --build trading-chart",
+    "checkpoint:provenance": "node scripts/checkpoint-provenance.mjs",
+    "test:checkpoint-provenance": "node --test scripts/tests/checkpoint-provenance.test.mjs"
+  },
+  "dependencies": {
+    "dukascopy-node": "^1.46.3",
+    "framer-motion": "^12.38.0"
+  }
+}

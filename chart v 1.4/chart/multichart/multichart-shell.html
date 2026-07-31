@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Multichart Sandbox — Talaria</title>
+    <link rel="stylesheet" href="multichart.css?v=20260509T1755" />
+</head>
+<body>
+<div class="app">
+
+    <header class="topbar">
+        <h1 title="build 2026-05-09T20:30 — v10.5.0 (Phase 6.4 polish: safe session restore in localStorage — layout, file ids, timeframes, visible ranges. Hard allowlist + forbidden-fields guard means price-axis fields physically cannot be persisted.)">Multichart <span style="color:#6ed3a4;font-size:11px;font-weight:600;margin-left:6px">v10.5.0</span> <span style="color:#7aa2ff;font-size:11px;margin-left:4px" title="engine-api-guards version">g:<span id="guards-ver">?</span></span></h1>
+
+        <div class="group">
+            <label>Layout</label>
+            <select id="layout-select">
+                <option value="1">1</option>
+                <option value="2" selected>2</option>
+                <option value="3">3</option>
+                <option value="2x2">2×2</option>
+            </select>
+        </div>
+
+        <div class="group" title="Broadcast a file to all panels at once. Each panel can also be changed independently using its own per-panel dropdown.">
+            <label>File</label>
+            <select id="broadcast-file" style="min-width:200px">
+                <option value="">— loading file list —</option>
+            </select>
+            <button id="broadcast-file-apply" title="Apply this file to every chart panel">Apply to all</button>
+        </div>
+
+        <div class="group">
+            <label><input type="checkbox" id="sync-crosshair" checked /> Crosshair</label>
+            <label><input type="checkbox" id="sync-visible" checked /> Visible range</label>
+            <label><input type="checkbox" id="sync-symbol" /> Symbol</label>
+        </div>
+
+        <div class="group">
+            <button id="self-test" title="Snapshot price axes, run guard self-tests">Run guard self-test</button>
+            <button id="diagnose" class="primary">Diagnose</button>
+            <button id="clear-log">Clear log</button>
+            <button id="toggle-log" title="Show / hide the bottom log + per-chart status panel">Hide log</button>
+        </div>
+
+        <div class="group" style="margin-left:auto">
+            <span class="counter" title="user-originated sync events forwarded">out: <span id="ctr-out">0</span></span>
+            <span class="counter" title="loop-guard drops">loop: <span id="ctr-loop">0</span></span>
+            <span class="counter" title="forbidden-field drops (should always be 0)">fbid: <span id="ctr-fbid">0</span></span>
+            <span class="counter" title="price-axis assertion passes">ok: <span id="ctr-ok">0</span></span>
+            <span class="counter" title="price-axis assertion failures (should be 0)">fail: <span id="ctr-fail">0</span></span>
+        </div>
+    </header>
+
+    <section class="charts" id="charts-area"></section>
+
+    <section class="bottom">
+        <div class="log" id="log"></div>
+        <div class="assertions" id="assertions">
+            <h3>Per-chart status</h3>
+            <div id="chart-states"></div>
+        </div>
+    </section>
+</div>
+
+<!-- Cache-busting version query string. Bump on any sandbox script change. -->
+<script src="engine-api-guards.js?v=20260509T2030"></script>
+<script src="multichart-manager.js?v=20260509T2030"></script>
+<script>
+(function () {
+    const chartsArea = document.getElementById('charts-area');
+    const logEl = document.getElementById('log');
+    const layoutSel = document.getElementById('layout-select');
+
+    const ctrOut  = document.getElementById('ctr-out');
+    const ctrLoop = document.getElementById('ctr-loop');
+    const ctrFbid = document.getElementById('ctr-fbid');
+    const ctrOk   = document.getElementById('ctr-ok');
+    const ctrFail = document.getElementById('ctr-fail');
+
+    // Surface the loaded guards version in the header so we can immediately
+    // tell whether engine-api-guards.js is being served fresh or from cache.
+    try {
+        document.getElementById('guards-ver').textContent =
+            (window.MultichartGuards && window.MultichartGuards.VERSION) || 'NOT-LOADED';
+    } catch (_) {}
+
+    /** Predefined layouts. v10: each chart picks its file independently via
+     *  its own per-panel dropdown (or via "Apply to all"), so the layout
+     *  config only needs panel id + default timeframe. The shell remembers
+     *  the last broadcast fileId so layout switches preserve real data
+     *  selection across rebuilds. */
+    const LAYOUTS = {
+        '1':   { gridCols: '1fr',                   gridRows: '1fr',          dividers: 0,
+                 charts: [
+                     { id: 'A', tf: '1m' },
+                 ] },
+        '2':   { gridCols: '1fr 8px 1fr',           gridRows: '1fr',          dividers: 1,
+                 charts: [
+                     { id: 'A', tf: '1m' },
+                     { id: 'B', tf: '1h' },
+                 ] },
+        '3':   { gridCols: '1fr 8px 1fr 8px 1fr',   gridRows: '1fr',          dividers: 2,
+                 charts: [
+                     { id: 'A', tf: '1m' },
+                     { id: 'B', tf: '5m' },
+                     { id: 'C', tf: '1h' },
+                 ] },
+        '2x2': { gridCols: '1fr 8px 1fr',           gridRows: '1fr 8px 1fr',  dividers: 4,
+                 charts: [
+                     { id: 'A', tf: '1m' },
+                     { id: 'B', tf: '15m' },
+                     { id: 'C', tf: '1h' },
+                     { id: 'D', tf: '1d' },
+                 ] },
+    };
+
+    let manager = null;
+    // (v10.4.9) The previous `chartStates` map was write-only — onState
+    // populated it but nothing ever read from it (renderChartStates reads
+    // straight off `manager.getCharts()[i].state`). It accumulated one
+    // entry per chart-id that ever existed, including ids from torn-down
+    // layouts, which made Phase 6.3 leak verification noisy. Deleted.
+
+    // ─── v10.5.0 (Phase 6.4): session persistence ────────────────────────
+    //
+    // Persists the user's working session to localStorage so a browser
+    // refresh restores: layout, sync mode, broadcast file id, and per-panel
+    // (file id, timeframe, visible time range).
+    //
+    // Hard guarantees against the original v9 bug class:
+    //
+    //   1. The `PERSIST_PANEL_FIELDS` allowlist is the ONLY thing the save
+    //      path will write per-panel. Any other field on `chart.state` —
+    //      including price-axis-related ones — is dropped before stringify.
+    //   2. The save path also runs the payload through
+    //      `MultichartGuards.filterForbiddenFields` (the same guard the
+    //      sync bridge uses on every postMessage) as defense-in-depth: any
+    //      forbidden field that ever sneaks into a future schema gets
+    //      stripped AND console.errored before it touches localStorage.
+    //   3. On restore the same allowlist is re-applied, so a hand-edited
+    //      localStorage value that contains e.g. `priceMin` is silently
+    //      ignored — the worst case is a panel falls back to fitToView().
+    //   4. The payload carries `version: 1`. If a future schema bump
+    //      ships, old payloads are discarded rather than half-restored.
+    //   5. Saves are debounced 500 ms so panning/scrolling doesn't spam
+    //      localStorage.
+    const SESSION_KEY = 'multichart-session-v1';
+    const SESSION_VERSION = 1;
+    const PERSIST_PANEL_FIELDS = Object.freeze([
+        'fileId', 'tf', 'visibleStartSec', 'visibleEndSec',
+    ]);
+    const PERSIST_SHELL_FIELDS = Object.freeze([
+        'version', 'layout', 'broadcastFileId', 'syncMode', 'panels',
+    ]);
+
+    function _pickAllowed(src, allow) {
+        const out = {};
+        for (const k of allow) if (src[k] !== undefined && src[k] !== null) out[k] = src[k];
+        return out;
+    }
+
+    function loadSession() {
+        let raw;
+        try { raw = localStorage.getItem(SESSION_KEY); } catch (_) { return null; }
+        if (!raw) return null;
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch (_) { return null; }
+        if (!parsed || typeof parsed !== 'object') return null;
+        if (parsed.version !== SESSION_VERSION) {
+            // schema bump — discard old session rather than half-restore
+            return null;
+        }
+        // Defense in depth: re-filter through the forbidden-fields guard.
+        try {
+            const f = window.MultichartGuards
+                && window.MultichartGuards.filterForbiddenFields
+                && window.MultichartGuards.filterForbiddenFields(parsed);
+            if (f && f.dropped && f.dropped.length) {
+                console.error('[shell] session-restore: dropped forbidden fields from saved payload:',
+                    f.dropped);
+            }
+        } catch (_) {}
+        // Allowlist top-level fields and per-panel fields.
+        const safe = _pickAllowed(parsed, PERSIST_SHELL_FIELDS);
+        if (safe.panels && typeof safe.panels === 'object') {
+            const cleanPanels = {};
+            for (const id of Object.keys(safe.panels)) {
+                const p = safe.panels[id];
+                if (p && typeof p === 'object') {
+                    cleanPanels[id] = _pickAllowed(p, PERSIST_PANEL_FIELDS);
+                }
+            }
+            safe.panels = cleanPanels;
+        } else {
+            safe.panels = {};
+        }
+        return safe;
+    }
+
+    let _saveSessionRaf = 0;
+    function saveSession() {
+        if (_saveSessionRaf) clearTimeout(_saveSessionRaf);
+        _saveSessionRaf = setTimeout(_doSaveSession, 500);
+    }
+    function _doSaveSession() {
+        _saveSessionRaf = 0;
+        if (!manager) return;
+        const panels = {};
+        for (const c of manager.getCharts()) {
+            const st = c.state || {};
+            // Pull fileId from BOTH the chart-state (post-load) AND the
+            // cfg used to spawn the iframe (covers panels that haven't
+            // loaded yet). chart-state wins when present.
+            const fileId = st.fileId || (c.cfg && c.cfg.fileId) || null;
+            const panelObj = {
+                fileId: fileId,
+                tf: st.timeframe || (c.cfg && c.cfg.tf) || null,
+                visibleStartSec: Number.isFinite(st.visibleStartSec) ? st.visibleStartSec : null,
+                visibleEndSec:   Number.isFinite(st.visibleEndSec)   ? st.visibleEndSec   : null,
+            };
+            panels[c.id] = _pickAllowed(panelObj, PERSIST_PANEL_FIELDS);
+        }
+        const session = {
+            version: SESSION_VERSION,
+            layout: layoutSel.value,
+            broadcastFileId: currentBroadcastFileId || null,
+            syncMode: {
+                crosshair:    document.getElementById('sync-crosshair').checked,
+                visibleRange: document.getElementById('sync-visible').checked,
+                symbol:       document.getElementById('sync-symbol').checked,
+            },
+            panels: panels,
+        };
+        // Defense in depth: filter through the forbidden-fields guard.
+        try {
+            const f = window.MultichartGuards
+                && window.MultichartGuards.filterForbiddenFields
+                && window.MultichartGuards.filterForbiddenFields(session);
+            if (f && f.dropped && f.dropped.length) {
+                console.error('[shell] session-save: dropped forbidden fields BEFORE write:',
+                    f.dropped);
+            }
+        } catch (_) {}
+        try {
+            localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+        } catch (e) {
+            // QuotaExceededError or similar — non-fatal, just don't persist.
+            console.warn('[shell] session-save failed:', e && e.message);
+        }
+    }
+
+    function appendLog(entry) {
+        // Accept either a string ("drag start ...") OR an entry object
+        // ({ts, level, text}). Earlier code paths call appendLog with bare
+        // strings (divider drag handlers), which used to throw RangeError on
+        // `new Date(undefined).toISOString()`.
+        if (typeof entry === 'string') {
+            entry = { ts: Date.now(), level: 'info', text: entry };
+        }
+        const ts = Number.isFinite(entry && entry.ts) ? entry.ts : Date.now();
+        const level = (entry && entry.level) || 'info';
+        const text  = (entry && entry.text) || '';
+        const div = document.createElement('div');
+        div.className = 'row ' + level;
+        let tsStr;
+        try { tsStr = new Date(ts).toISOString().slice(11, 23); }
+        catch (_) { tsStr = '--:--:--.---'; }
+        div.innerHTML = '<span class="ts">' + tsStr + '</span>'
+                      + '[' + level.toUpperCase() + '] '
+                      + escapeHtml(text);
+        logEl.appendChild(div);
+        logEl.scrollTop = logEl.scrollHeight;
+        while (logEl.childElementCount > 1500) logEl.removeChild(logEl.firstChild);
+    }
+
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, function (c) {
+            return ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c];
+        });
+    }
+
+    function refreshCounters() {
+        if (!manager) return;
+        ctrOut.textContent  = manager.counters.outFromUser;
+        ctrLoop.textContent = manager.counters.droppedLoop;
+        ctrFbid.textContent = manager.counters.droppedForbidden;
+        ctrOk.textContent   = manager.counters.assertionsOk;
+        ctrFail.textContent = manager.counters.assertionsFail;
+    }
+    setInterval(refreshCounters, 250);
+
+    function renderChartStates() {
+        const host = document.getElementById('chart-states');
+        host.innerHTML = '';
+        if (!manager) return;
+        for (const c of manager.getCharts()) {
+            const s = c.state || {};
+            const div = document.createElement('div');
+            div.className = 'item ' + (c.ready ? 'pass' : 'fail');
+            const readyMark = c.ready ? '\u2713' : '\u26A0';
+            const sym = s.symbol || '—';
+            const tf  = s.timeframe || '—';
+            const bars = (s.candleCount || 0).toLocaleString();
+            div.innerHTML =
+                '<span class="name">' + readyMark + ' ' + c.id + '</span>'
+              + '<span class="val">' + sym + ' · ' + tf + ' · ' + bars + ' bars</span>';
+            host.appendChild(div);
+        }
+    }
+    setInterval(renderChartStates, 500);
+
+    /**
+     * Build the chart cells + dividers for a layout.
+     *
+     * @param {string} name             layout key ('1', '2', '3', '2x2')
+     * @param {object} [sessionPanels]  optional { panelId: {fileId,tf,visibleStartSec,visibleEndSec} }
+     *                                  from a restored session — applied on
+     *                                  top of the layout's defaults.
+     */
+    function applyLayout(name, sessionPanels) {
+        const cfg = LAYOUTS[name];
+        if (!cfg) return;
+
+        // Merge session per-panel overrides into the layout's chart cfgs.
+        // Allowlisted fields only — defends against a future schema change
+        // accidentally writing price-axis fields into the per-panel cfg.
+        const charts = cfg.charts.map(function (c) {
+            const merged = Object.assign({}, c);
+            const sp = sessionPanels && sessionPanels[c.id];
+            if (sp) {
+                if (sp.fileId)         merged.fileId          = sp.fileId;
+                if (sp.tf)             merged.tf              = sp.tf;
+                if (Number.isFinite(sp.visibleStartSec)) merged.restoreStartSec = sp.visibleStartSec;
+                if (Number.isFinite(sp.visibleEndSec))   merged.restoreEndSec   = sp.visibleEndSec;
+            }
+            return merged;
+        });
+
+        // Tear down existing manager + DOM
+        if (manager) manager.dispose();
+        chartsArea.innerHTML = '';
+
+        chartsArea.style.gridTemplateColumns = cfg.gridCols;
+        chartsArea.style.gridTemplateRows    = cfg.gridRows;
+
+        manager = new MultichartManager({
+            container: chartsArea,
+            onLog:    appendLog,
+            // v10.5.0: chart-state changes (file load, TF change, visible
+            // range update) all flow through here — schedule a debounced
+            // session save so refresh restores the latest state.
+            onState:  function (id, state) { saveSession(); },
+            onAssertion: function (msg) { /* counters are read off manager.counters */ },
+        });
+        window.__manager = manager;
+
+        // Build cells in the order: cell, divider, cell, divider, cell ...
+        // For 2x2 we lay out manually.
+        if (name === '2x2') {
+            // 3 cols × 3 rows (cell, div, cell × 3 rows)
+            const positions = [
+                { col: 1, row: 1, chart: charts[0] },
+                { col: 3, row: 1, chart: charts[1] },
+                { col: 1, row: 3, chart: charts[2] },
+                { col: 3, row: 3, chart: charts[3] },
+            ];
+            for (const p of positions) {
+                const cell = makeCell(p.chart);
+                cell.style.gridColumn = String(p.col);
+                cell.style.gridRow    = String(p.row);
+                chartsArea.appendChild(cell);
+                manager.addChart(p.chart, cell);
+            }
+            // Vertical divider (col 2, all rows)
+            const vDiv = makeDivider('col');
+            vDiv.style.gridColumn = '2';
+            vDiv.style.gridRow    = '1 / span 3';
+            chartsArea.appendChild(vDiv);
+            // Horizontal divider (row 2, all cols)
+            const hDiv = makeDivider('row');
+            hDiv.style.gridRow    = '2';
+            hDiv.style.gridColumn = '1 / span 3';
+            chartsArea.appendChild(hDiv);
+
+            installDividerDrag(vDiv, 'col');
+            installDividerDrag(hDiv, 'row');
+        } else {
+            for (let i = 0; i < charts.length; i++) {
+                const cell = makeCell(charts[i]);
+                chartsArea.appendChild(cell);
+                manager.addChart(charts[i], cell);
+                if (i < charts.length - 1) {
+                    const div = makeDivider('col');
+                    chartsArea.appendChild(div);
+                    installDividerDrag(div, 'col');
+                }
+            }
+        }
+
+        // initial sync mode
+        manager.setSyncMode({
+            crosshair: document.getElementById('sync-crosshair').checked,
+            visibleRange: document.getElementById('sync-visible').checked,
+            symbol: document.getElementById('sync-symbol').checked,
+        });
+        // Note: when `currentBroadcastFileId` is set (user previously clicked
+        // "Apply to all"), addChart() reads it via `window.__multichartRealData()`
+        // and passes ?fileId=N as a URL param. Each new iframe then loads that
+        // file as soon as it boots — no separate postMessage needed and no
+        // race against the iframe's set-file handler being wired.
+
+        // v10.4.4 — chart.js inside each iframe runs its first layout pass
+        // during DOMContentLoaded, which fires when the iframe is still in
+        // a transient size (especially the second/third panels created
+        // sequentially). At that point chart.margin.r (price-axis strip
+        // width) is computed from a wrong canvas width, so the price axis
+        // can render flush against the right edge / barely visible.
+        // Force a full resize cascade once per iframe at three checkpoints:
+        // 100ms (covers fast loads), 500ms (covers /api/files round-trip),
+        // 1500ms (covers slow first-paint). Each call no-ops gracefully if
+        // the chart isn't yet constructed.
+        setTimeout(notifyChartsResized,  100);
+        setTimeout(notifyChartsResized,  500);
+        setTimeout(notifyChartsResized, 1500);
+
+        // v10.5.0: persist the new layout immediately so a refresh while
+        // panels are still booting still restores the chosen layout.
+        saveSession();
+    }
+
+    function makeCell(chartCfg) {
+        const cell = document.createElement('div');
+        cell.className = 'chart-cell';
+        cell.setAttribute('data-id', chartCfg.id);
+        // No top-overlay label anymore — each iframe now has its own toolbar
+        // with badges (id, file, tf, bars). The label was duplicating
+        // information and stole valuable chart space.
+        return cell;
+    }
+
+    /**
+     * Subtle 8px-wide divider with a 2px bright handle in the middle.
+     * v10: no more bright-pink "DRAG" text — visually quiet on the panel
+     * background, only the slim handle hints at draggability and brightens
+     * on hover/drag.
+     */
+    function makeDivider(orient) {
+        const d = document.createElement('div');
+        d.className = 'divider' + (orient === 'row' ? ' row' : '');
+        d.style.background    = 'transparent';
+        d.style.position      = 'relative';
+        d.style.zIndex        = '100';
+        d.style.touchAction   = 'none';
+        d.style.cursor        = orient === 'row' ? 'row-resize' : 'col-resize';
+        d.style.userSelect    = 'none';
+        d.title = 'Drag to resize';
+        // Inner handle bar (slim, brightens on hover).
+        const handle = document.createElement('div');
+        handle.className = 'divider-handle';
+        if (orient === 'row') {
+            handle.style.cssText = 'position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);'
+                + 'height:2px;background:#3a3f4b;transition:background 0.15s,height 0.15s;';
+        } else {
+            handle.style.cssText = 'position:absolute;top:0;bottom:0;left:50%;transform:translateX(-50%);'
+                + 'width:2px;background:#3a3f4b;transition:background 0.15s,width 0.15s;';
+        }
+        d.appendChild(handle);
+        d.addEventListener('mouseenter', function () {
+            handle.style.background = '#5e93ff';
+            if (orient === 'row') handle.style.height = '4px';
+            else                  handle.style.width  = '4px';
+        });
+        d.addEventListener('mouseleave', function () {
+            if (d.classList.contains('dragging')) return;
+            handle.style.background = '#3a3f4b';
+            if (orient === 'row') handle.style.height = '2px';
+            else                  handle.style.width  = '2px';
+        });
+        return d;
+    }
+
+    /**
+     * Notify each iframe's chart.js that its container resized.
+     * chart.js listens for `resize` on its OWN window (chart.js:588) — so we
+     * must dispatch the event INSIDE each iframe's contentWindow, not the
+     * parent shell. Same-origin iframes allow this directly.
+     *
+     * Step 5.1 deliverable: "When a chart's container resizes (because the
+     * user moved the divider), the chart must recompute its price axis to
+     * fit its visible candles."
+     */
+    let _resizeRaf = 0;
+    function notifyChartsResized() {
+        if (_resizeRaf) return;
+        _resizeRaf = requestAnimationFrame(function () {
+            _resizeRaf = 0;
+            if (!manager) return;
+            for (const c of manager.getCharts()) {
+                try {
+                    const cw = c.frame && c.frame.contentWindow;
+                    if (!cw) continue;
+                    const ch = cw.chart;
+                    if (!ch) {
+                        const Ev = cw.Event || Event;
+                        cw.dispatchEvent(new Ev('resize'));
+                        continue;
+                    }
+                    if (typeof ch.resize === 'function') ch.resize();
+                    if (typeof ch.scheduleRender === 'function') ch.scheduleRender();
+                    else if (typeof ch.render === 'function') ch.render();
+                    const Ev = cw.Event || Event;
+                    cw.dispatchEvent(new Ev('resize'));
+                } catch (e) {
+                    console.warn('[shell] resize call failed for', c.id, e);
+                }
+            }
+        });
+    }
+
+    /**
+     * Drag a divider. We can't just set `style.width` on the neighbour
+     * cells because CSS grid (`grid-template-columns: 1fr 6px 1fr`) ignores
+     * child widths — the grid tracks dictate cell sizes. Instead, update
+     * `chartsArea.style.gridTemplateColumns` (or rows) to explicit pixel
+     * sizes for each track during drag.
+     */
+    function installDividerDrag(divEl, orient) {
+        let dragging = false;
+        let startPos = 0;
+        let prevSize = 0, nextSize = 0, prevEl = null, nextEl = null;
+        let totalSize = 0;
+        let prevTrackIdx = -1, nextTrackIdx = -1;
+
+        function getTracks() {
+            const cs = window.getComputedStyle(chartsArea);
+            const tpl = orient === 'col' ? cs.gridTemplateColumns : cs.gridTemplateRows;
+            // Computed value is space-separated px values, e.g. "504px 6px 504px"
+            return tpl.split(/\s+/).map(s => parseFloat(s) || 0);
+        }
+        function setTracks(tracks) {
+            const css = tracks.map(v => v + 'px').join(' ');
+            if (orient === 'col') chartsArea.style.gridTemplateColumns = css;
+            else                  chartsArea.style.gridTemplateRows    = css;
+        }
+
+        // Pointer Events API gives us reliable cross-iframe drag tracking via
+        // setPointerCapture: once captured, ALL pointermove events for that
+        // pointer are routed to the divider element until release, even if the
+        // pointer is over an iframe. This is the modern equivalent of the
+        // pointer-events:none-on-iframes trick and is the canonical way to
+        // implement drag handles next to iframes.
+        let activePointerId = null;
+        divEl.addEventListener('pointerdown', function (e) {
+            if (e.button !== 0) return;
+            dragging = true;
+            activePointerId = e.pointerId;
+            try { divEl.setPointerCapture(e.pointerId); } catch (_) {}
+            divEl.classList.add('dragging');
+            startPos = (orient === 'col' ? e.clientX : e.clientY);
+            prevEl = divEl.previousElementSibling;
+            nextEl = divEl.nextElementSibling;
+
+            const kids = Array.prototype.slice.call(chartsArea.children);
+            prevTrackIdx = kids.indexOf(prevEl);
+            nextTrackIdx = kids.indexOf(nextEl);
+
+            const tracks = getTracks();
+            prevSize  = tracks[prevTrackIdx] || 0;
+            nextSize  = tracks[nextTrackIdx] || 0;
+            totalSize = prevSize + nextSize;
+
+            // Belt-and-braces: also kill iframe pointer events so even if
+            // setPointerCapture isn't honoured we still get mousemove on parent.
+            const frames = chartsArea.querySelectorAll('iframe');
+            for (let i = 0; i < frames.length; i++) {
+                frames[i].style.pointerEvents = 'none';
+            }
+            document.body.style.userSelect = 'none';
+            e.preventDefault();
+        });
+        divEl.addEventListener('pointermove', function (e) {
+            if (!dragging || e.pointerId !== activePointerId) return;
+            const cur = (orient === 'col' ? e.clientX : e.clientY);
+            const delta = cur - startPos;
+            const newPrev = Math.max(120, Math.min(totalSize - 120, prevSize + delta));
+            const newNext = totalSize - newPrev;
+            const tracks = getTracks();
+            tracks[prevTrackIdx] = newPrev;
+            tracks[nextTrackIdx] = newNext;
+            setTracks(tracks);
+            notifyChartsResized();
+        });
+        function endDrag(e) {
+            if (!dragging) return;
+            if (e && e.pointerId !== activePointerId) return;
+            dragging = false;
+            try { divEl.releasePointerCapture(activePointerId); } catch (_) {}
+            activePointerId = null;
+            divEl.classList.remove('dragging');
+
+            const frames = chartsArea.querySelectorAll('iframe');
+            for (let i = 0; i < frames.length; i++) {
+                frames[i].style.pointerEvents = '';
+            }
+            document.body.style.userSelect = '';
+            notifyChartsResized();
+            setTimeout(notifyChartsResized, 130);
+        }
+        divEl.addEventListener('pointerup',     endDrag);
+        divEl.addEventListener('pointercancel', endDrag);
+
+        // Also keep a window-level mouseup as a final safety net for older browsers.
+        window.addEventListener('mouseup', function () {
+            if (dragging) endDrag(null);
+        });
+    }
+
+    // Also handle the parent window itself resizing (browser zoom, window
+    // resize). Forward to all iframes so each chart re-fits.
+    window.addEventListener('resize', notifyChartsResized);
+
+    // ─── Wire UI controls ────────────────────────────────────────────────
+    layoutSel.addEventListener('change', function () {
+        // v10.5.0: layout switch starts a fresh canvas — drop saved per-panel
+        // restore data so the layout's defaults take effect; the next chart
+        // events will fill in fileId/tf/visibleRange and re-save naturally.
+        applyLayout(layoutSel.value);
+    });
+
+    function setSyncMode() {
+        if (!manager) return;
+        manager.setSyncMode({
+            crosshair: document.getElementById('sync-crosshair').checked,
+            visibleRange: document.getElementById('sync-visible').checked,
+            symbol: document.getElementById('sync-symbol').checked,
+        });
+        saveSession();
+    }
+    document.getElementById('sync-crosshair').addEventListener('change', setSyncMode);
+    document.getElementById('sync-visible').addEventListener('change', setSyncMode);
+    document.getElementById('sync-symbol').addEventListener('change', setSyncMode);
+
+    document.getElementById('self-test').addEventListener('click', function () {
+        if (manager) manager.runGuardSelfTest();
+    });
+
+    document.getElementById('diagnose').addEventListener('click', function () {
+        if (!manager) { alert('No manager'); return; }
+        const charts = manager.getCharts();
+        const cellsInDom = chartsArea.querySelectorAll('.chart-cell').length;
+        const iframesInDom = chartsArea.querySelectorAll('.chart-cell iframe').length;
+        const dividers = chartsArea.querySelectorAll('.divider');
+        const lines = [];
+        lines.push('Layout selected: ' + layoutSel.value);
+        lines.push('Chart cells in DOM: ' + cellsInDom);
+        lines.push('iframes in DOM:     ' + iframesInDom);
+        lines.push('Charts in manager:  ' + charts.length);
+        lines.push('');
+        lines.push('Dividers in DOM: ' + dividers.length);
+        const csa = window.getComputedStyle(chartsArea);
+        lines.push('  computed grid-template-columns: ' + csa.gridTemplateColumns);
+        lines.push('  computed grid-template-rows:    ' + csa.gridTemplateRows);
+        lines.push('  inline   grid-template-columns: ' + chartsArea.style.gridTemplateColumns);
+        lines.push('  inline   grid-template-rows:    ' + chartsArea.style.gridTemplateRows);
+        dividers.forEach(function (d, i) {
+            const r = d.getBoundingClientRect();
+            const cs = window.getComputedStyle(d);
+            const fromPoint = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            lines.push('  divider[' + i + ']: rect=(' + r.x.toFixed(0) + ',' + r.y.toFixed(0)
+                     + ' ' + r.width.toFixed(0) + 'x' + r.height.toFixed(0) + ') '
+                     + 'pointer-events=' + cs.pointerEvents + ' '
+                     + 'z-index=' + cs.zIndex + ' '
+                     + 'cursor=' + cs.cursor);
+            lines.push('    elementFromPoint(center) → '
+                     + (fromPoint ? (fromPoint.tagName + '.' + fromPoint.className) : 'null'));
+        });
+        lines.push('');
+        lines.push('Per-chart:');
+        for (const c of charts) {
+            lines.push('  ' + c.id + ':');
+            lines.push('    cfg:    ' + JSON.stringify(c.cfg));
+            lines.push('    ready:  ' + c.ready);
+            lines.push('    state:  ' + JSON.stringify(c.state));
+            lines.push('    iframe: ' + (c.frame && c.frame.src ? c.frame.src : 'NONE'));
+        }
+        lines.push('');
+        lines.push('Counters: ' + JSON.stringify(manager.counters));
+        const txt = lines.join('\n');
+        console.log('=== DIAGNOSE ===\n' + txt);
+        appendLog({ ts: Date.now(), level: 'info', text: '=== DIAGNOSE ===\n' + txt });
+        alert(txt);
+    });
+    document.getElementById('clear-log').addEventListener('click', function () {
+        logEl.innerHTML = '';
+        if (manager) {
+            manager.counters.outFromUser = 0;
+            manager.counters.droppedLoop = 0;
+            manager.counters.droppedForbidden = 0;
+            manager.counters.assertionsOk = 0;
+            manager.counters.assertionsFail = 0;
+        }
+    });
+
+    // Show/hide the bottom log + per-chart status panel. State persisted in
+    // localStorage so it survives reloads.
+    //
+    // Belt-and-braces approach: we BOTH toggle a `.log-collapsed` class on
+    // .app (semantic, matches CSS rule in multichart.css) AND set inline
+    // styles on .app and .bottom directly. The inline style is what
+    // actually moves the layout — it can never be defeated by a stale
+    // cached CSS file. The class is kept in sync for future CSS-only
+    // tweaks (e.g. transition animations) without breaking older deploys.
+    (function () {
+        const appEl = document.querySelector('.app');
+        const bottomEl = document.querySelector('.bottom');
+        const btn = document.getElementById('toggle-log');
+        const KEY = 'multichart.logCollapsed';
+
+        // Save the original inline-style values so toggling back restores
+        // exactly the design-system grid (no hard-coded reset).
+        const ORIG_GRID_ROWS = '';     // empty string = "use stylesheet value"
+        const ORIG_BOTTOM_DISPLAY = '';
+
+        function apply(collapsed) {
+            if (collapsed) {
+                appEl.classList.add('log-collapsed');
+                // Inline override of grid-template-rows. 3 tracks matches
+                // the 3 children (topbar | charts | bottom), with the
+                // bottom track collapsed to 0 so .charts (1fr) absorbs it.
+                appEl.style.gridTemplateRows = '44px 1fr 0px';
+                bottomEl.style.display = 'none';
+                btn.textContent = 'Show log';
+            } else {
+                appEl.classList.remove('log-collapsed');
+                appEl.style.gridTemplateRows = ORIG_GRID_ROWS;
+                bottomEl.style.display = ORIG_BOTTOM_DISPLAY;
+                btn.textContent = 'Hide log';
+            }
+            // Notify iframes their available height changed so each chart's
+            // price-axis recomputes (per Step 5.1 — every container resize
+            // must trigger a price-axis recompute).
+            try { window.dispatchEvent(new Event('resize')); } catch (_) {}
+        }
+
+        let initial = false;
+        try { initial = localStorage.getItem(KEY) === '1'; } catch (_) {}
+        apply(initial);
+
+        btn.addEventListener('click', function () {
+            const next = !appEl.classList.contains('log-collapsed');
+            apply(next);
+            try { localStorage.setItem(KEY, next ? '1' : '0'); } catch (_) {}
+        });
+    })();
+
+    // ─── File broadcast (FastAPI /api/files) ─────────────────────────────
+    // v10: the shell maintains a SINGLE file-picker for "broadcast same file
+    // to all panels" convenience. Each iframe ALSO has its own per-panel
+    // file picker (in chart-host.html) that the user can change locally
+    // without affecting other panels.
+    //
+    // The shell remembers the last broadcast fileId so layout switches keep
+    // the chosen file applied to newly-created iframes (via the URL param).
+    const broadcastSel    = document.getElementById('broadcast-file');
+    const broadcastBtn    = document.getElementById('broadcast-file-apply');
+    let currentBroadcastFileId = null;
+
+    async function loadShellFileList() {
+        try {
+            const res = await fetch('/api/files', { credentials: 'include', cache: 'no-store' });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const data = await res.json();
+            const files = (data && data.files) || [];
+            broadcastSel.innerHTML = '<option value="">— pick file to broadcast —</option>';
+            for (const f of files) {
+                const ticker = f.ticker || f.symbol || '?';
+                const opt = document.createElement('option');
+                opt.value = String(f.id);
+                opt.textContent = '#' + f.id + ' · ' + ticker
+                    + ' · ' + (Number(f.row_count) || 0).toLocaleString() + ' rows'
+                    + (f.original_name ? ' · ' + f.original_name : '');
+                broadcastSel.appendChild(opt);
+            }
+            appendLog({ ts: Date.now(), level: 'info',
+                text: 'shell: /api/files → ' + files.length + ' files cached (per-panel pickers will fetch independently)' });
+        } catch (e) {
+            broadcastSel.innerHTML = '<option value="">— /api/files error —</option>';
+            appendLog({ ts: Date.now(), level: 'error',
+                text: 'shell: /api/files fetch failed — ' + e.message
+                    + ' (is FastAPI running on this origin?)' });
+        }
+    }
+
+    /** Push `set-file` to every iframe — used by the "Apply to all" button
+     *  and by applyLayout() so newly-created iframes adopt the same file. */
+    function broadcastFileToAll(fid) {
+        if (!manager) return;
+        const charts = manager.getCharts();
+        let pushed = 0;
+        for (const c of charts) {
+            try {
+                const cw = c.frame && c.frame.contentWindow;
+                if (!cw) continue;
+                cw.postMessage({ type: 'set-file', fileId: String(fid) }, '*');
+                pushed++;
+            } catch (e) {
+                console.warn('[shell] broadcast set-file failed for', c.id, e);
+            }
+        }
+        appendLog({ ts: Date.now(), level: 'info',
+            text: 'broadcast: set-file fileId=' + fid + ' → ' + pushed + ' panel(s)' });
+    }
+
+    broadcastBtn.addEventListener('click', function () {
+        const fid = broadcastSel.value;
+        if (!fid) { alert('Pick a file first'); return; }
+        currentBroadcastFileId = fid;
+        broadcastFileToAll(fid);
+        saveSession();
+    });
+
+    // Expose for the manager — used to pass fileId as URL param to NEW iframes
+    // when a layout is rebuilt after a broadcast was applied.
+    window.__multichartRealData = function () {
+        return { useReal: !!currentBroadcastFileId, fileId: currentBroadcastFileId };
+    };
+
+    // ─── Boot ────────────────────────────────────────────────────────────
+    loadShellFileList();
+
+    // v10.5.0: restore prior session if present, then apply layout. Order
+    // matters: layoutSel.value, sync-mode checkboxes, and
+    // currentBroadcastFileId must all be set BEFORE applyLayout runs so
+    // that `manager.addChart()` reads the right values when spawning each
+    // iframe. Per-panel session data is forwarded via the `sessionPanels`
+    // arg to applyLayout, which merges it into the layout cfg's chart list.
+    const __session = loadSession();
+    if (__session) {
+        try {
+            if (__session.layout && LAYOUTS[__session.layout]) {
+                layoutSel.value = __session.layout;
+            }
+            if (__session.syncMode) {
+                if (typeof __session.syncMode.crosshair === 'boolean')
+                    document.getElementById('sync-crosshair').checked = __session.syncMode.crosshair;
+                if (typeof __session.syncMode.visibleRange === 'boolean')
+                    document.getElementById('sync-visible').checked = __session.syncMode.visibleRange;
+                if (typeof __session.syncMode.symbol === 'boolean')
+                    document.getElementById('sync-symbol').checked = __session.syncMode.symbol;
+            }
+            if (__session.broadcastFileId) {
+                currentBroadcastFileId = String(__session.broadcastFileId);
+            }
+            appendLog({ ts: Date.now(), level: 'info',
+                text: 'session-restore: layout=' + __session.layout
+                    + ' panels=' + Object.keys(__session.panels || {}).length
+                    + ' broadcast=' + (__session.broadcastFileId || '—') });
+        } catch (e) {
+            appendLog({ ts: Date.now(), level: 'warn',
+                text: 'session-restore failed: ' + (e && e.message || e) });
+        }
+    }
+    applyLayout(layoutSel.value, __session && __session.panels);
+})();
+</script>
+</body>
+</html>

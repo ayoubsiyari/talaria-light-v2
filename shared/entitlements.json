@@ -1,0 +1,93 @@
+{
+  "free_tier": {
+    "max_trading_sessions": 1,
+    "max_tickers_per_session": 2,
+    "max_supporting_tickers_per_session": 2,
+    "max_personal_live_journals": 0,
+    "max_prop_live_journals": 0,
+    "has_journal_access": false
+  },
+  "defaults": {
+    "max_trading_sessions": 5,
+    "max_tickers_per_session": 5,
+    "max_supporting_tickers_per_session": 5,
+    "max_personal_live_journals": 5,
+    "max_prop_live_journals": 5
+  },
+  "feature_flags": {
+    "ENTITLEMENTS_RESOLVER_V2": true
+  },
+  "plan_templates": [
+    {
+      "id": "free",
+      "label": "Free",
+      "description": "Same limits as non-subscribers (free tier)",
+      "max_trading_sessions": 1,
+      "max_tickers_per_session": 2,
+      "max_supporting_tickers_per_session": 2,
+      "max_personal_live_journals": 0,
+      "max_prop_live_journals": 0,
+      "tier_rank": 0,
+      "features": []
+    },
+    {
+      "id": "starter",
+      "label": "Starter",
+      "description": "Light usage for new traders",
+      "max_trading_sessions": 3,
+      "max_tickers_per_session": 3,
+      "max_supporting_tickers_per_session": 3,
+      "max_personal_live_journals": 3,
+      "max_prop_live_journals": 3,
+      "tier_rank": 10,
+      "features": [
+        "Trading journal access"
+      ]
+    },
+    {
+      "id": "standard",
+      "label": "Standard",
+      "description": "Balanced caps for active traders",
+      "max_trading_sessions": 5,
+      "max_tickers_per_session": 5,
+      "max_supporting_tickers_per_session": 5,
+      "max_personal_live_journals": 5,
+      "max_prop_live_journals": 5,
+      "tier_rank": 20,
+      "features": [
+        "Trading journal access",
+        "Priority email support"
+      ]
+    },
+    {
+      "id": "pro",
+      "label": "Pro",
+      "description": "Higher limits for power users",
+      "max_trading_sessions": 15,
+      "max_tickers_per_session": 10,
+      "max_supporting_tickers_per_session": 10,
+      "max_personal_live_journals": 15,
+      "max_prop_live_journals": 15,
+      "tier_rank": 30,
+      "features": [
+        "Full dashboard access",
+        "Priority support"
+      ]
+    },
+    {
+      "id": "unlimited",
+      "label": "Unlimited",
+      "description": "0 = no cap (unlimited sessions and tickers)",
+      "max_trading_sessions": 0,
+      "max_tickers_per_session": 0,
+      "max_supporting_tickers_per_session": 0,
+      "max_personal_live_journals": 0,
+      "max_prop_live_journals": 0,
+      "tier_rank": 50,
+      "features": [
+        "Full dashboard access",
+        "Priority support"
+      ]
+    }
+  ]
+}

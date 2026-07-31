@@ -1,0 +1,616 @@
+/* ============================================================================
+ * Talaria V9 Chrome — Conservative re-skin
+ * ============================================================================
+ * Goal: make the chart's chrome (top bar, left tools, panels, order panel,
+ * tooltips) LOOK like the V9 design from talaria-design/src/TalariaV8b.jsx,
+ * while keeping ALL existing element IDs / classes / event wiring intact so
+ * every module (chart.js, drawing-tools-manager.js, order-manager.js, etc.)
+ * keeps working unchanged.
+ *
+ * Loaded by chart/legacy-index.html (the single monolithic legacy page). Stub
+ * chart/index.html does not load this; live UI is dist-v9 + talaria-design.
+ *
+ * What this file does:
+ *   - Sets V9 design tokens on :root.
+ *   - Applies V9 colors/typography/spacing to the existing chrome.
+ *   - Adds gradient-fade underlines to active tabs/timeframes.
+ *   - V9 hover/focus/active states on icon buttons.
+ *
+ * What this file deliberately does NOT do (would risk breaking things):
+ *   - position:fixed structural relocation of any panel
+ *   - flex `order:` rearrangement of buttons
+ *   - resizing the toolbar height (legacy is 54px; V9 is 36px — out of scope)
+ *   - changing chart axis/grid colors via CSS (chart.js owns those via settings)
+ * ============================================================================ */
+
+:root {
+    /* Accent (blue gradient). */
+    --v9-ac:  #2643F7;
+    --v9-acL: #4A6AFF;
+    --v9-acD: rgba(38, 67, 247, 0.08);
+    --v9-acB: rgba(38, 67, 247, 0.22);
+    --v9-acG: rgba(38, 67, 247, 0.12);
+
+    /* Brand gold. */
+    --v9-gold:  #C9A84C;
+    --v9-goldD: rgba(201, 168, 76, 0.07);
+
+    /* Surfaces. */
+    --v9-bg:   #07080E;
+    --v9-sf:   #0A0C14;
+    --v9-el:   #0F1119;
+    --v9-well: #060710;
+
+    /* Borders. */
+    --v9-br:  rgba(140, 160, 255, 0.05);
+    --v9-brL: rgba(140, 160, 255, 0.08);
+    --v9-brH: rgba(140, 160, 255, 0.12);
+
+    /* Text. */
+    --v9-tx: rgba(255, 255, 255, 0.88);
+    --v9-ts: rgba(255, 255, 255, 0.55);
+    --v9-tm: rgba(255, 255, 255, 0.30);
+
+    /* Semantic. */
+    --v9-gn:  #00D4A1;
+    --v9-gnD: rgba(0, 212, 161, 0.07);
+    --v9-gnB: rgba(0, 212, 161, 0.18);
+    --v9-rd:  #FF5068;
+    --v9-rdD: rgba(255, 80, 104, 0.07);
+    --v9-rdB: rgba(255, 80, 104, 0.18);
+
+    /* Typography. */
+    --v9-font: 'Exo 2', sans-serif;
+
+    /* Transitions. */
+    --v9-fast: 0.12s ease;
+    --v9-med:  0.15s ease;
+}
+
+/* ---------- BASE ---------- */
+body {
+    font-family: var(--v9-font);
+    background: var(--v9-bg);
+    color: var(--v9-tx);
+}
+
+::selection { background: var(--v9-acB); color: var(--v9-tx); }
+
+/* ---------- TOP BAR ---------- */
+.toolbar {
+    background: var(--v9-sf) !important;
+    border-bottom: 1px solid var(--v9-br) !important;
+    color: var(--v9-tx) !important;
+    box-shadow: 0 1px 0 rgba(0,0,0,0.4);
+}
+
+/* V9 live top chrome: desktop stays left/right aligned; swipe only when content overflows. */
+[data-v9-topbar="1"] {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+[data-v9-topbar="1"]::-webkit-scrollbar {
+    display: none;
+    height: 0;
+    width: 0;
+}
+/* Keep controls full-width; the flex spacer collapses first so overflow can scroll. */
+[data-v9-topbar="1"] > *:not([aria-hidden="true"]) {
+    flex-shrink: 0;
+}
+@media (pointer: fine) and (min-width: 900px) {
+    [data-v9-topbar="1"] {
+        overflow-x: hidden;
+        touch-action: manipulation;
+    }
+}
+
+/* V9 live replay bar: desktop keeps left | center | right; swipe only when narrow. */
+[data-v9-replaybar="1"] {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+[data-v9-replaybar="1"]::-webkit-scrollbar {
+    display: none;
+    height: 0;
+    width: 0;
+}
+@media (max-width: 899px) {
+    [data-v9-replaybar="1"] {
+        display: flex !important;
+        align-items: center;
+        touch-action: pan-x;
+    }
+    [data-v9-replaybar="1"] > * {
+        flex-shrink: 0;
+    }
+}
+@media (pointer: fine) and (min-width: 900px) {
+    [data-v9-replaybar="1"] {
+        overflow-x: hidden;
+        touch-action: manipulation;
+    }
+}
+
+.toolbar-support-link {
+    color: var(--v9-tm) !important;
+    font-size: 10px !important;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    transition: color var(--v9-fast);
+}
+.toolbar-support-link:hover { color: var(--v9-tx) !important; }
+
+/* Toolbar icon buttons (3 variants in legacy CSS) — unify to V9 well style. */
+.toolbar .toolbar-icon-btn,
+.toolbar .toolbar-icon-btn-dark,
+.toolbar .toolbar-icon-btn-light {
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    color: var(--v9-ts) !important;
+    border-radius: 2px !important;
+    transition: color var(--v9-fast), background var(--v9-fast), border-color var(--v9-fast);
+    position: relative;
+}
+.toolbar .toolbar-icon-btn:hover,
+.toolbar .toolbar-icon-btn-dark:hover,
+.toolbar .toolbar-icon-btn-light:hover {
+    background: var(--v9-well) !important;
+    color: var(--v9-tx) !important;
+    border-color: var(--v9-brL) !important;
+}
+.toolbar .toolbar-icon-btn.active,
+.toolbar .toolbar-icon-btn-dark.active,
+.toolbar .toolbar-icon-btn-light.active {
+    background: var(--v9-acD) !important;
+    color: var(--v9-acL) !important;
+    border-color: var(--v9-acB) !important;
+    box-shadow: 0 0 8px var(--v9-acG);
+}
+
+.toolbar .toolbar-icon-btn.with-label span {
+    color: var(--v9-tx) !important;
+    font-size: 10px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.02em;
+}
+
+/* Tool divider in top bar: gradient-fade vertical separator. */
+.toolbar .tool-divider,
+.toolbar .divider {
+    background: linear-gradient(180deg, transparent, var(--v9-br), transparent) !important;
+    border: none !important;
+}
+
+/* New Order button → V9 primary blue gradient. */
+.toolbar .new-order-btn {
+    background: linear-gradient(135deg, var(--v9-ac), var(--v9-acL)) !important;
+    color: #fff !important;
+    border: none !important;
+    border-radius: 2px !important;
+    font-family: var(--v9-font);
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.03em;
+    box-shadow: 0 2px 12px var(--v9-acG), inset 0 1px 0 rgba(255,255,255,0.12);
+    transition: filter var(--v9-fast);
+}
+.toolbar .new-order-btn:hover { filter: brightness(1.08); }
+
+/* Timeframe pills: gradient-fade underline active state. */
+.tf-pill, .timeframe-pill, .tf-flyout-item {
+    color: var(--v9-ts);
+    font-family: var(--v9-font);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    transition: color var(--v9-fast);
+    position: relative;
+}
+.tf-pill:hover, .timeframe-pill:hover, .tf-flyout-item:hover {
+    color: var(--v9-tx);
+}
+.tf-pill.active, .timeframe-pill.active, .tf-flyout-item.active {
+    color: var(--v9-acL);
+}
+.tf-pill.active::after, .timeframe-pill.active::after, .tf-flyout-item.active::after {
+    content: "";
+    position: absolute;
+    bottom: 0; left: 15%; right: 15%; height: 2px;
+    background: linear-gradient(90deg, transparent, var(--v9-acL), transparent);
+    box-shadow: 0 0 6px var(--v9-acG);
+    pointer-events: none;
+}
+
+/* ---------- LEFT SIDEBAR (drawing tools — legacy keeps row layout) ---------- */
+.tool-group-btn,
+.toolbar-drawing-icons .toolbar-icon-btn,
+.left-sidebar .tool-group-btn {
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    color: var(--v9-ts) !important;
+    border-radius: 2px !important;
+    transition: color var(--v9-fast), background var(--v9-fast), border-color var(--v9-fast);
+}
+.tool-group-btn:hover,
+.toolbar-drawing-icons .toolbar-icon-btn:hover,
+.left-sidebar .tool-group-btn:hover {
+    background: var(--v9-well) !important;
+    color: var(--v9-tx) !important;
+    border-color: var(--v9-brL) !important;
+}
+.tool-group-btn.active,
+.toolbar-drawing-icons .toolbar-icon-btn.active,
+.left-sidebar .tool-group-btn.active {
+    background: var(--v9-acD) !important;
+    color: var(--v9-acL) !important;
+    border-color: var(--v9-acB) !important;
+    box-shadow: 0 0 8px var(--v9-acG);
+}
+.tool-group-btn.active::after,
+.toolbar-drawing-icons .toolbar-icon-btn.active::after,
+.left-sidebar .tool-group-btn.active::after {
+    content: "";
+    position: absolute;
+    bottom: 0; left: 15%; right: 15%; height: 2px;
+    background: linear-gradient(90deg, transparent, var(--v9-acL), transparent);
+    box-shadow: 0 0 6px var(--v9-acG);
+    pointer-events: none;
+}
+
+/* Tool flyout dropdowns. */
+.tool-flyout, .tool-dropdown, .tool-group-dropdown {
+    background: var(--v9-el) !important;
+    border: 1px solid var(--v9-brH) !important;
+    border-radius: 2px !important;
+    box-shadow: 0 6px 30px rgba(0,0,0,0.5);
+    color: var(--v9-tx) !important;
+    font-family: var(--v9-font);
+    overflow: hidden;
+}
+.tool-flyout::before, .tool-dropdown::before, .tool-group-dropdown::before {
+    content: "";
+    display: block;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--v9-acL), transparent);
+    box-shadow: 0 0 6px var(--v9-acG);
+}
+.tool-flyout .tool-item, .tool-dropdown .tool-item,
+.tool-flyout .dropdown-item, .tool-dropdown .dropdown-item {
+    padding: 6px 10px !important;
+    font-size: 10.5px !important;
+    color: var(--v9-tx) !important;
+    cursor:default;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    transition: background var(--v9-fast);
+}
+.tool-flyout .tool-item:hover, .tool-dropdown .tool-item:hover,
+.tool-flyout .dropdown-item:hover, .tool-dropdown .dropdown-item:hover {
+    background: var(--v9-well) !important;
+}
+.tool-flyout .tool-item.active, .tool-dropdown .tool-item.active,
+.tool-flyout .dropdown-item.active, .tool-dropdown .dropdown-item.active {
+    background: var(--v9-acD) !important;
+    color: var(--v9-acL) !important;
+}
+
+/* ---------- CHART AREA ---------- */
+html, body, #chart-container, .container, .chart-wrapper, #panels-container {
+    background: var(--v9-bg) !important;
+}
+#chartCanvas { background: transparent !important; }
+
+/* OHLC overlay (top-left ticker readout). */
+.ohlc-overlay, .chart-ohlc-overlay, .chart-info-overlay, #ohlcOverlay {
+    background: rgba(15, 17, 25, 0.72) !important;
+    border: 1px solid var(--v9-br) !important;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    color: var(--v9-tx) !important;
+    font-family: var(--v9-font) !important;
+    font-size: 11px !important;
+    font-weight: 600 !important;
+    font-variant-numeric: tabular-nums;
+    padding: 6px 10px !important;
+    border-radius: 2px !important;
+}
+
+/* ---------- REPLAY BAR ---------- */
+.replay-toolbar, #replayToolbar {
+    background: var(--v9-sf) !important;
+    border-top: 1px solid var(--v9-br) !important;
+    box-shadow: 0 -1px 0 rgba(0,0,0,0.4) !important;
+    color: var(--v9-tx) !important;
+    font-family: var(--v9-font);
+}
+.replay-toolbar button, #replayToolbar button,
+.replay-btn, .replay-control-btn {
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    color: var(--v9-ts) !important;
+    border-radius: 2px !important;
+    transition: color var(--v9-fast), background var(--v9-fast), border-color var(--v9-fast);
+}
+.replay-toolbar button:hover, #replayToolbar button:hover,
+.replay-btn:hover, .replay-control-btn:hover {
+    background: var(--v9-well) !important;
+    color: var(--v9-tx) !important;
+    border-color: var(--v9-brL) !important;
+}
+.replay-toolbar button.active, #replayToolbar button.active,
+.replay-btn.active, .replay-control-btn.active,
+.replay-btn[aria-pressed="true"] {
+    background: var(--v9-acD) !important;
+    color: var(--v9-acL) !important;
+    border-color: var(--v9-acB) !important;
+    box-shadow: 0 0 8px var(--v9-acG);
+}
+
+.replay-toolbar .replay-stat-label, #replayToolbar .replay-stat-label {
+    color: var(--v9-tm) !important;
+    font-size: 8px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    font-family: var(--v9-font) !important;
+}
+.replay-toolbar .replay-stat-value, #replayToolbar .replay-stat-value {
+    color: var(--v9-tx) !important;
+    font-size: 10px !important;
+    font-weight: 700 !important;
+    font-family: var(--v9-font) !important;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Speed slider (range input). */
+.replay-toolbar input[type="range"], #replayToolbar input[type="range"] {
+    appearance: none;
+    -webkit-appearance: none;
+    background: transparent;
+    cursor:default;
+}
+.replay-toolbar input[type="range"]::-webkit-slider-runnable-track,
+#replayToolbar input[type="range"]::-webkit-slider-runnable-track {
+    height: 2px;
+    background: var(--v9-br);
+    border-radius: 2px;
+}
+.replay-toolbar input[type="range"]::-webkit-slider-thumb,
+#replayToolbar input[type="range"]::-webkit-slider-thumb {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 10px; height: 10px;
+    background: var(--v9-acL);
+    border-radius: 50%;
+    box-shadow: 0 0 6px var(--v9-acG);
+    margin-top: -4px;
+    cursor:default;
+}
+
+/* ---------- POSITIONS / TRADE HISTORY DOCK ---------- */
+.positions-panel, .trade-history-panel, .positions-dock,
+#positionsDock, #positionsPanel, .replay-positions-panel {
+    background: var(--v9-sf) !important;
+    border-top: 1px solid var(--v9-br) !important;
+    color: var(--v9-tx) !important;
+    font-family: var(--v9-font);
+}
+
+.positions-panel .tab, .positions-tabs .tab, .trade-tabs .tab-btn,
+[data-positions-tab] {
+    color: var(--v9-ts) !important;
+    font-size: 10px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    background: transparent !important;
+    border: none !important;
+    position: relative;
+    transition: color var(--v9-fast);
+    cursor:default;
+}
+.positions-panel .tab.active, .positions-tabs .tab.active, .trade-tabs .tab-btn.active,
+[data-positions-tab].active, [data-positions-tab][aria-selected="true"] {
+    color: var(--v9-acL) !important;
+}
+.positions-panel .tab.active::after, .positions-tabs .tab.active::after,
+.trade-tabs .tab-btn.active::after, [data-positions-tab].active::after,
+[data-positions-tab][aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    bottom: 0; left: 15%; right: 15%; height: 2px;
+    background: linear-gradient(90deg, transparent, var(--v9-acL), transparent);
+    box-shadow: 0 0 6px var(--v9-acG);
+}
+
+.pnl-positive, .profit-positive, [data-pnl="positive"] { color: var(--v9-gn) !important; }
+.pnl-negative, .profit-negative, [data-pnl="negative"] { color: var(--v9-rd) !important; }
+
+/* ---------- ORDER PANEL ---------- */
+#orderPanel, .order-panel, .order-drawer {
+    background: var(--v9-sf) !important;
+    border-left: 1px solid var(--v9-br) !important;
+    color: var(--v9-tx) !important;
+    font-family: var(--v9-font) !important;
+    box-shadow: -8px 0 24px rgba(0,0,0,0.4);
+}
+
+#orderPanel .order-panel__header,
+#orderPanel .order-header,
+.order-panel .order-panel__header {
+    background: var(--v9-sf) !important;
+    border-bottom: 1px solid var(--v9-br) !important;
+    color: var(--v9-tx) !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.02em;
+}
+
+#orderPanel .order-panel__close,
+#orderPanel #closeOrderPanel {
+    color: var(--v9-ts) !important;
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    border-radius: 2px !important;
+    transition: color var(--v9-fast), background var(--v9-fast);
+}
+#orderPanel .order-panel__close:hover,
+#orderPanel #closeOrderPanel:hover {
+    color: var(--v9-tx) !important;
+    background: var(--v9-well) !important;
+    border-color: var(--v9-brL) !important;
+}
+
+#orderPanel input[type="text"],
+#orderPanel input[type="number"],
+#orderPanel input[type="search"],
+#orderPanel select {
+    background: var(--v9-well) !important;
+    border: 1px solid var(--v9-br) !important;
+    color: var(--v9-tx) !important;
+    font-family: var(--v9-font) !important;
+    font-size: 10px !important;
+    font-weight: 600 !important;
+    font-variant-numeric: tabular-nums;
+    box-shadow: inset 0 1px 2px rgba(0,0,0,0.4) !important;
+    border-radius: 2px !important;
+}
+#orderPanel input:focus, #orderPanel select:focus {
+    outline: none !important;
+    border-color: var(--v9-acB) !important;
+    box-shadow: inset 0 1px 2px rgba(0,0,0,0.4), 0 0 0 1px var(--v9-acB) !important;
+}
+
+/* ---------- RIGHT SIDEBAR ICONS + UNIFIED PANEL ---------- */
+.right-sidebar-icons {
+    background: var(--v9-sf) !important;
+    border-left: 1px solid var(--v9-br) !important;
+}
+.right-sidebar-icon-btn {
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    color: var(--v9-ts) !important;
+    border-radius: 2px !important;
+    transition: color var(--v9-fast), background var(--v9-fast), border-color var(--v9-fast);
+}
+.right-sidebar-icon-btn:hover {
+    background: var(--v9-well) !important;
+    color: var(--v9-tx) !important;
+    border-color: var(--v9-brL) !important;
+}
+.right-sidebar-icon-btn.active,
+.right-sidebar-icon-btn[aria-pressed="true"] {
+    background: var(--v9-acD) !important;
+    color: var(--v9-acL) !important;
+    border-color: var(--v9-acB) !important;
+    box-shadow: 0 0 8px var(--v9-acG);
+}
+
+.right-sidebar-panel, .unified-right-panel, #unifiedRightPanel {
+    background: var(--v9-sf) !important;
+    border-left: 1px solid var(--v9-br) !important;
+    color: var(--v9-tx) !important;
+    font-family: var(--v9-font);
+    box-shadow: -8px 0 24px rgba(0,0,0,0.4);
+}
+.right-sidebar-panel .panel-header,
+.unified-right-panel .panel-header,
+#unifiedRightPanel .panel-header,
+#unifiedRightPanel .unified-panel__header {
+    background: var(--v9-sf) !important;
+    border-bottom: 1px solid var(--v9-br) !important;
+    color: var(--v9-tx) !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.02em;
+}
+
+/* ---------- MODALS / DIALOGS ---------- */
+.modal, .dialog, .draggable-window, .floating-window,
+.compare-modal, .challenge-modal, .overlay-settings-popup,
+#challengeFailedModal .challenge-modal,
+#challengePassedModal .challenge-modal,
+#compareModalOverlay .compare-modal,
+#overlaySettingsPopup, #newPaneSettingsPopup, #sessionInfoPanel {
+    background: var(--v9-el) !important;
+    border: 1px solid var(--v9-brH) !important;
+    color: var(--v9-tx) !important;
+    font-family: var(--v9-font);
+    box-shadow: 0 12px 48px rgba(0,0,0,0.6);
+    border-radius: 2px !important;
+}
+
+.modal-overlay, .compare-modal-overlay, .challenge-modal-overlay,
+#compareModalOverlay, #challengeFailedModal, #challengePassedModal {
+    background: rgba(7, 8, 14, 0.65) !important;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+}
+
+/* ---------- TOOLTIPS ---------- */
+[data-tooltip]::after {
+    background: var(--v9-el) !important;
+    border: 1px solid var(--v9-brH) !important;
+    border-left: 2px solid var(--v9-acL) !important;
+    color: var(--v9-tx) !important;
+    font-family: var(--v9-font) !important;
+    font-size: 10px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.02em !important;
+    border-radius: 2px !important;
+    padding: 4px 8px !important;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+    pointer-events: none;
+}
+
+/* ---------- SCROLLBARS ---------- */
+* { scrollbar-width: thin; scrollbar-color: var(--v9-brH) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+    background: var(--v9-brH);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+    background: var(--v9-acB);
+    background-clip: padding-box;
+    border: 2px solid transparent;
+}
+*::-webkit-scrollbar-corner { background: transparent; }
+
+/* Fat-finger tap targets on tablets / phones (coarse pointer). */
+@media (hover: none) and (pointer: coarse) {
+    .left-sidebar .tool-group-btn,
+    .left-sidebar .tool-btn,
+    .tool-group-btn,
+    .tool-btn,
+    .toolbar-drawing-icons .toolbar-icon-btn {
+        width: 44px !important;
+        height: 44px !important;
+        min-width: 44px !important;
+        min-height: 44px !important;
+    }
+    .left-sidebar .tool-group-btn svg,
+    .left-sidebar .tool-btn svg,
+    .tool-group-btn svg,
+    .tool-btn svg {
+        width: 22px !important;
+        height: 22px !important;
+    }
+}
+
+/* ============================================================================
+ * End V9 chrome.
+ * ============================================================================ */

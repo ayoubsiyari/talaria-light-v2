@@ -1,0 +1,1094 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Prop Firm Challenge Mode</title>
+    <link rel="stylesheet" href="propfirm-styles.css?v=10">
+    <script>
+        (function() {
+            function redirectToLogin() {
+                var next = window.location.pathname + window.location.search;
+                var loginUrl = '/login/?next=' + encodeURIComponent(next);
+                try {
+                    if (window.top && window.top !== window.self) {
+                        window.top.location.href = loginUrl;
+                        return;
+                    }
+                } catch (e) {}
+                window.location.href = loginUrl;
+            }
+
+            fetch('/api/auth/me', { credentials: 'include', cache: 'no-store' })
+                .then(function(res) {
+                    if (!res.ok) { redirectToLogin(); return null; }
+                    return res.json();
+                })
+                .then(function(data) {
+                    if (data && data.user && data.user.id) {
+                        window.__talariaUserId = data.user.id;
+                        try { localStorage.setItem('_uid', String(data.user.id)); } catch(e) {}
+                    }
+                })
+                .catch(function() {
+                    redirectToLogin();
+                });
+        })();
+    </script>
+    <script>
+    (function() {
+        var uid = null;
+        try { uid = localStorage.getItem('_uid'); } catch(e) {}
+        window.userKey = function(key) {
+            var id = uid || window.__talariaUserId;
+            if (!id) { try { id = localStorage.getItem('_uid'); } catch(e) {} }
+            if (id) { uid = id; return 'u' + id + '_' + key; }
+            return key;
+        };
+        window.userStorage = {
+            getItem: function(key) {
+                var scoped = localStorage.getItem(window.userKey(key));
+                if (scoped !== null) return scoped;
+                var legacy = localStorage.getItem(key);
+                if (legacy !== null && uid) {
+                    try { localStorage.setItem(window.userKey(key), legacy); localStorage.removeItem(key); } catch(e) {}
+                }
+                return legacy;
+            },
+            setItem: function(key, val) { localStorage.setItem(window.userKey(key), val); },
+            removeItem: function(key) { localStorage.removeItem(window.userKey(key)); }
+        };
+    })();
+    </script>
+</head>
+<body>
+    <div class="top-bar">
+        <img src="modules/logo-08.png" alt="Logo" class="top-bar-logo">
+        <div class="top-bar-title">Prop Firm Challenge Mode</div>
+        <div class="top-bar-actions">
+            <button type="button" class="btn-cancel" onclick="handleBackToSessions()">Back to Sessions</button>
+        </div>
+    </div>
+
+    <div class="pf-overlay">
+        <div class="pf-modal">
+            <form id="propfirmForm">
+                <div class="pf-modal-header">
+                    <div class="header-left">
+                        <div class="header-icon">
+                            <img src="modules/logo-08.png" alt="" class="header-logo-img" width="38" height="38" decoding="async" />
+                        </div>
+                        <div>
+                            <div class="pf-modal-title">Create Prop Challenge</div>
+                            <div class="pf-modal-subtitle">Simulate real prop firm evaluation rules and conditions</div>
+                        </div>
+                    </div>
+                    <button type="button" class="close-btn" onclick="handleBackToSessions()" aria-label="Close">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                </div>
+
+                <div class="pf-modal-body">
+                    <div class="pf-preset-section" id="simulationPresetSection">
+                        <div class="section-label">Simulation preset</div>
+                        <p class="pf-preset-intro">Choose a rule template, then adjust symbols and details below. <strong>Custom</strong> leaves your fields as-is.</p>
+                        <div id="simulationPresetGrid" class="preset-grid" role="list"></div>
+                        <input type="hidden" id="simulationPresetId" name="simulationPresetId" value="custom" />
+                        <input type="hidden" id="simulationPresetLabel" name="simulationPresetLabel" value="Custom configuration" />
+                    </div>
+
+                    <div class="risk-cards" id="risk-summary">
+                        <div class="risk-card success">
+                            <div class="risk-card-label">Profit target</div>
+                            <div class="risk-card-val" id="rs-target">10%</div>
+                            <div class="risk-card-sub" id="rs-target-usd">$1,000 on $10,000 account</div>
+                        </div>
+                        <div class="risk-card danger">
+                            <div class="risk-card-label">Max total loss</div>
+                            <div class="risk-card-val" id="rs-loss">10%</div>
+                            <div class="risk-card-sub" id="rs-loss-usd">$1,000 drawdown limit</div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="section-label">General</div>
+                        <div class="pf-stack">
+                            <div class="grid-2">
+                                <div class="field">
+                                    <label>Project name <span class="req">*</span></label>
+                                    <input type="text" id="projectName" placeholder="e.g. FTMO Phase 1 — EURUSD" required>
+                                </div>
+                                <div class="field">
+                                    <label>Balance <span class="req">*</span></label>
+                                    <input type="number" id="balance" placeholder="10000" value="10000" min="1000" required>
+                                    <div class="quick-pills" id="balancePresets"></div>
+                                </div>
+                            </div>
+                            <div class="field">
+                                <label>Symbols / Data files <span class="req">*</span></label>
+                                <div id="selectedFilesContainer" class="pf-selected-tags"></div>
+                                <div style="display:flex;gap:8px;align-items:stretch;">
+                                    <div style="flex:1;position:relative;">
+                                        <div class="file-area" id="fileAreaTrigger">
+                                            <span class="file-area-text" id="fileAreaSummary">No files selected — select one or more datasets to backtest</span>
+                                            <button type="button" class="file-browse-btn" id="fileSelectBtn">Browse files</button>
+                                        </div>
+                                        <div id="fileDropdown" class="pf-file-dropdown" style="display: none;">
+                                            <div id="fileList" class="pf-file-list">
+                                                <div style="color: #64748b; padding: 12px; text-align: center;">Loading files...</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <button type="button" class="file-browse-btn" onclick="loadAvailableFiles()" style="align-self:center;" title="Refresh file list">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <polyline points="23 4 23 10 17 10"></polyline>
+                                            <polyline points="1 20 1 14 7 14"></polyline>
+                                            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                                        </svg>
+                                    </button>
+                                </div>
+                                <input type="hidden" id="selectedFiles" name="selectedFiles" value="[]">
+                                <span class="hint">Prop challenges use <strong style="color:#94a3b8;font-weight:600;">one pair only</strong> — picking another file replaces the current selection. Datasets managed by admin. <span class="link" tabindex="0" role="link">Contact administrator ↗</span></span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="section-label">Instruments <span style="font-size:10px;font-weight:400;letter-spacing:0;text-transform:none;color:#475569;">one pair</span></div>
+                        <div class="inst-table">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Pair / Ticker</th>
+                                        <th>Spread (pips)</th>
+                                        <th>Commission/lot/side</th>
+                                        <th>Pip size</th>
+                                        <th>Pip value/lot</th>
+                                        <th>Contract</th>
+                                        <th>Min lot</th>
+                                        <th>Lot step</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="instrumentTableBody">
+                                    <tr><td colspan="8" style="font-style:italic;">Select datasets above to populate rows</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div id="instrumentTableHint" class="hint" style="margin-top:8px;">Select datasets above to populate instrument rows.</div>
+                    </div>
+
+                    <div>
+                        <div class="section-label">Testing period</div>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label>Start date &amp; time <span class="req">*</span></label>
+                                <input type="datetime-local" id="startDate" name="startDate" class="mono" required>
+                            </div>
+                            <div class="field">
+                                <label>End date &amp; time <span class="req">*</span></label>
+                                <input type="datetime-local" id="endDate" name="endDate" class="mono" required>
+                            </div>
+                        </div>
+                        <span id="testingPeriodHint" class="hint" style="margin-top:6px;display:block;">Select a data file to load the full available date and time range (same as standard backtest).</span>
+                    </div>
+
+                    <div>
+                        <div class="section-label">Profit &amp; loss rules</div>
+                        <div class="pf-stack">
+                            <div class="field">
+                                <label>Profit target</label>
+                                <div class="dual-row pf-dual-compact">
+                                    <div class="field">
+                                        <input type="number" id="profitTarget" value="10" min="0" step="0.5">
+                                        <span class="hint">% of account</span>
+                                    </div>
+                                    <span class="unit-tag">%</span>
+                                    <div class="field">
+                                        <input type="number" id="profitTargetUsd" value="1000" readonly tabindex="-1" style="color:#64748b;">
+                                        <span class="hint">USD equivalent</span>
+                                    </div>
+                                    <span class="unit-tag">USD</span>
+                                </div>
+                                <div class="quick-pills" id="profitPresets"></div>
+                            </div>
+                            <div class="field">
+                                <label>Maximum daily loss <span class="badge-info" title="Max loss allowed in a single trading day">?</span></label>
+                                <div class="dual-row pf-dual-compact">
+                                    <div class="field">
+                                        <input type="number" id="maxDailyLossPercent" value="5" min="0" step="0.5">
+                                    </div>
+                                    <span class="unit-tag">%</span>
+                                    <div class="field">
+                                        <input type="number" id="maxDailyLossDollar" value="500" min="0" step="50" readonly tabindex="-1" style="color:#64748b;">
+                                    </div>
+                                    <span class="unit-tag">USD</span>
+                                </div>
+                            </div>
+                            <div class="field">
+                                <label>Maximum total loss <span class="badge-info" title="Trailing drawdown limit">?</span></label>
+                                <div class="dual-row pf-dual-compact">
+                                    <div class="field">
+                                        <input type="number" id="maxTotalLossPercent" value="10" min="0" step="0.5">
+                                    </div>
+                                    <span class="unit-tag">%</span>
+                                    <div class="field">
+                                        <input type="number" id="maxTotalLossDollar" value="1000" min="0" step="100" readonly tabindex="-1" style="color:#64748b;">
+                                    </div>
+                                    <span class="unit-tag">USD</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="display:none;">
+                        <input type="number" id="minTradingDays" value="1" min="0">
+                        <input type="checkbox" id="disableMinDays">
+                    </div>
+
+                    <div>
+                        <div class="section-label">Timezone</div>
+                        <div class="grid-3">
+                            <div class="field">
+                                <label>Select timezone</label>
+                                <select id="timezone">
+                                    <option value="UTC">UTC</option>
+                                    <option value="UTC+1">GMT+1</option>
+                                    <option value="UTC+2">GMT+2</option>
+                                    <option value="UTC+3">GMT+3</option>
+                                    <option value="UTC-5">UTC-5 (EST)</option>
+                                    <option value="UTC-8">UTC-8 (PST)</option>
+                                    <option value="America/New_York">America/New York</option>
+                                    <option value="Europe/London">Europe/London</option>
+                                    <option value="Asia/Tokyo">Asia/Tokyo</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label>Session close time</label>
+                                <select id="sessionCloseTime">
+                                    <option value="new_york_winter">New York (winter +2)</option>
+                                    <option value="new_york_summer">New York (summer +3)</option>
+                                    <option value="london_winter">London (winter)</option>
+                                    <option value="london_summer">London (summer +1)</option>
+                                    <option value="tokyo">Tokyo</option>
+                                    <option value="sydney">Sydney</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label>Daylight saving time</label>
+                                <select id="daylightSavingTime">
+                                    <option value="us_dst">US DST</option>
+                                    <option value="eu_dst">EU DST</option>
+                                    <option value="no_dst">No DST</option>
+                                    <option value="auto">Auto detect</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="section-label">Leverage &amp; format</div>
+                        <div class="grid-2" style="margin-bottom:12px;">
+                            <div class="field">
+                                <label>Bars time format</label>
+                                <select id="barsTimeFormat">
+                                    <option value="utc">UTC</option>
+                                    <option value="broker_time">Broker time</option>
+                                    <option value="local_time">Local</option>
+                                    <option value="server_time">Server / exchange</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label>Account currency</label>
+                                <select id="accountCurrency">
+                                    <option value="USD">USD</option>
+                                    <option value="EUR">EUR</option>
+                                    <option value="GBP">GBP</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label>Leverage setup</label>
+                            <div class="lever-track">
+                                <div class="lever-labels">
+                                    <span>1x</span><span>25x</span><span>50x</span><span>75x</span><span>100x</span><span>125x</span>
+                                </div>
+                                <input type="range" id="leverageSlider" min="1" max="125" value="100" step="1">
+                                <div class="lever-val">
+                                    <input type="number" id="leverageValue" value="100" min="1" max="125" step="1" aria-label="Leverage value">
+                                    <span style="margin-left:2px;">x</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="protection-card">
+                        <div class="section-label" style="margin-bottom:10px;">Protection settings</div>
+                        <div class="field">
+                            <label>Load protection preset <span class="badge-info" title="From Place Order panel">?</span></label>
+                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                                <select id="protectionPresetSelect" name="protectionPreset" style="flex:1;min-width:200px;">
+                                    <option value="">— None (configure in chart) —</option>
+                                </select>
+                                <button type="button" class="file-browse-btn" onclick="openCreatePresetModal()">+ Create new</button>
+                            </div>
+                            <div class="helper-text">Optional: auto-apply breakeven, trailing stop, and take-profit rules in the chart.</div>
+                            <div id="presetDetails" style="display: none;">
+                                <div style="font-size: 12px; color: #a78bfa; font-weight: 600; margin-bottom: 8px;">Preset details</div>
+                                <div id="presetDetailsContent"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="toggle-row pf-toggle-row--locked">
+                        <label class="toggle-switch" title="Required for prop challenges">
+                            <input type="checkbox" id="forwardTestingOnlyDisplay" checked disabled tabindex="-1" aria-hidden="true">
+                            <span class="toggle-slider"></span>
+                        </label>
+                        <span class="toggle-label pf-toggle-wrap">Forward-only replay (always on)
+                            <span class="info-icon-container">
+                                <svg class="info-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10"></circle>
+                                    <line x1="12" y1="16" x2="12" y2="12"></line>
+                                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                                </svg>
+                                <span class="info-tooltip">Prop firm mode always runs like live trading: you cannot rewind the replay. This cannot be disabled.</span>
+                            </span>
+                        </span>
+                        <span class="toggle-hint">No stepping backward</span>
+                    </div>
+                    <input type="hidden" id="forwardTestingOnly" name="forwardTestingOnly" value="true" />
+                </div>
+
+                <div class="pf-modal-footer">
+                    <div class="footer-left">Preset: <span id="active-preset-name">Custom configuration</span></div>
+                    <div class="footer-btns">
+                        <button type="button" class="btn-cancel" onclick="handleBackToSessions()">Cancel</button>
+                        <button type="submit" class="btn-create">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+                            Create challenge
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Create Protection Preset Modal -->
+    <div id="createPresetModal" class="modal-overlay" style="display: none;">
+        <div class="modal-content" style="max-width: 500px;">
+            <div class="modal-header">
+                <h2>⚙️ Create Protection Preset</h2>
+                <button class="modal-close" onclick="closeCreatePresetModal()">&times;</button>
+            </div>
+            
+            <div class="form-group">
+                <label>Preset Name <span class="required">*</span></label>
+                <input type="text" id="presetName" placeholder="e.g., My Scalping Strategy" style="width: 100%; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 10px; font-size: 13px; color: #fff;">
+            </div>
+            
+            <!-- Auto Breakeven -->
+            <div style="background: rgba(255,255,255,0.02); border-radius: 6px; padding: 16px; margin-bottom: 16px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
+                    <span style="font-size: 13px; font-weight: 600; color: #fff;">🛡️ Auto Breakeven</span>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="presetBreakevenToggle">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+                <div id="presetBreakevenSettings" style="display: none;">
+                    <div style="display: flex; gap: 8px; margin-bottom: 10px;">
+                        <button type="button" class="preset-mode-btn" data-mode="rr" style="flex: 1; padding: 8px; font-size: 12px; background: #7c3aed; border: none; color: #fff; border-radius: 4px; cursor:default;">R:R</button>
+                        <button type="button" class="preset-mode-btn" data-mode="amount" style="flex: 1; padding: 8px; font-size: 12px; background: transparent; border: 1px solid #2a2e39; color: #787b86; border-radius: 4px; cursor:default;">Dollar $</button>
+                        <button type="button" class="preset-mode-btn" data-mode="percent" style="flex: 1; padding: 8px; font-size: 12px; background: transparent; border: 1px solid #2a2e39; color: #787b86; border-radius: 4px; cursor:default;">Percent %</button>
+                    </div>
+                    <div id="presetBreakevenRRInput" style="display: flex; align-items: center; gap: 8px;">
+                        <input type="number" id="presetBreakevenRR" value="1" min="0.1" step="0.1" style="flex: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 8px; font-size: 12px; color: #fff;">
+                        <span style="font-size: 11px; color: #9ca3af;">RR</span>
+                    </div>
+                    <div id="presetBreakevenAmountInput" style="display: none; align-items: center; gap: 8px;">
+                        <input type="number" id="presetBreakevenAmount" value="50" min="1" step="1" style="flex: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 8px; font-size: 12px; color: #fff;">
+                        <span style="font-size: 11px; color: #9ca3af;">$</span>
+                    </div>
+                    <div id="presetBreakevenPercentInput" style="display: none; align-items: center; gap: 8px;">
+                        <input type="number" id="presetBreakevenPercent" value="1" min="0.1" step="0.1" style="flex: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 8px; font-size: 12px; color: #fff;">
+                        <span style="font-size: 11px; color: #9ca3af;">%</span>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Trailing Stop Loss -->
+            <div style="background: rgba(255,255,255,0.02); border-radius: 6px; padding: 16px; margin-bottom: 16px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
+                    <span style="font-size: 13px; font-weight: 600; color: #fff;">📊 Trailing Stop Loss</span>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="presetTrailingToggle">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+                <div id="presetTrailingSettings" style="display: none;">
+                    <label style="display: block; font-size: 11px; color: #9ca3af; margin-bottom: 6px;">Activate At</label>
+                    <div style="display: flex; gap: 8px; margin-bottom: 10px;">
+                        <button type="button" class="preset-trail-btn" data-mode="trail-rr" style="flex: 1; padding: 8px; font-size: 12px; background: #7c3aed; border: none; color: #fff; border-radius: 4px; cursor:default;">R:R</button>
+                        <button type="button" class="preset-trail-btn" data-mode="trail-pips" style="flex: 1; padding: 8px; font-size: 12px; background: transparent; border: 1px solid #2a2e39; color: #787b86; border-radius: 4px; cursor:default;">Pips</button>
+                        <button type="button" class="preset-trail-btn" data-mode="trail-dollar" style="flex: 1; padding: 8px; font-size: 12px; background: transparent; border: 1px solid #2a2e39; color: #787b86; border-radius: 4px; cursor:default;">Dollar $</button>
+                        <button type="button" class="preset-trail-btn" data-mode="trail-percent" style="flex: 1; padding: 8px; font-size: 12px; background: transparent; border: 1px solid #2a2e39; color: #787b86; border-radius: 4px; cursor:default;">Percent %</button>
+                    </div>
+                    <div id="presetTrailingRRInput" style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+                        <input type="number" id="presetTrailingRR" value="1.5" min="0.1" step="0.1" style="flex: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 8px; font-size: 12px; color: #fff;">
+                        <span style="font-size: 11px; color: #9ca3af;">RR</span>
+                    </div>
+                    <div id="presetTrailingPipsInput" style="display: none; align-items: center; gap: 8px; margin-bottom: 10px;">
+                        <input type="number" id="presetTrailingPips" value="10" min="1" step="1" style="flex: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 8px; font-size: 12px; color: #fff;">
+                        <span style="font-size: 11px; color: #9ca3af;">Pips</span>
+                    </div>
+                    <div id="presetTrailingDollarInput" style="display: none; align-items: center; gap: 8px; margin-bottom: 10px;">
+                        <input type="number" id="presetTrailingDollar" value="50" min="1" step="1" style="flex: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 8px; font-size: 12px; color: #fff;">
+                        <span style="font-size: 11px; color: #9ca3af;">$</span>
+                    </div>
+                    <div id="presetTrailingPercentInput" style="display: none; align-items: center; gap: 8px; margin-bottom: 10px;">
+                        <input type="number" id="presetTrailingPercent" value="1" min="0.1" step="0.1" style="flex: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 8px; font-size: 12px; color: #fff;">
+                        <span style="font-size: 11px; color: #9ca3af;">%</span>
+                    </div>
+                    <label style="display: block; font-size: 11px; color: #9ca3af; margin-bottom: 6px;">Step Size</label>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <input type="number" id="presetTrailingStep" value="4" min="1" step="1" style="flex: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 8px; font-size: 12px; color: #fff;">
+                        <span style="font-size: 11px; color: #9ca3af;">Pips</span>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Multiple Take Profits -->
+            <div style="background: rgba(255,255,255,0.02); border-radius: 6px; padding: 16px; margin-bottom: 20px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
+                    <span style="font-size: 13px; font-weight: 600; color: #fff;">🎯 Multiple Take Profits</span>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="presetMultipleTPToggle">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+                <div id="presetMultipleTPSettings" style="display: none;">
+                    <label style="display: block; font-size: 11px; color: #9ca3af; margin-bottom: 6px;">Number of Targets</label>
+                    <input type="number" id="presetNumTPTargets" value="3" min="2" max="10" step="1" style="width: 100%; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 8px; font-size: 12px; color: #fff;">
+                </div>
+            </div>
+            
+            <!-- Buttons -->
+            <div class="form-actions" style="border-top: none; padding-top: 0;">
+                <button type="button" class="btn btn-cancel" onclick="closeCreatePresetModal()">Cancel</button>
+                <button type="button" class="btn btn-primary" onclick="saveNewPreset()">💾 Save Preset</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="propfirm-presets.js?v=5"></script>
+    <script src="propfirm-script.js?v=6"></script>
+    <script>
+        console.log('🔥 Prop Firm Backtest - Script loaded');
+        
+        // Helper function to parse various date formats including European format
+        function parseFlexibleDate(dateStr) {
+            // Try European format: DD.MM.YYYY HH:MM:SS.mmm
+            if (dateStr.includes('.') && dateStr.includes(' ')) {
+                const [datePart, timePart] = dateStr.split(' ');
+                const dateParts = datePart.split('.');
+                
+                // Check if it's DD.MM.YYYY format
+                if (dateParts.length === 3 && dateParts[0].length <= 2) {
+                    const [day, month, year] = dateParts;
+                    const timeComponents = timePart.split(':');
+                    const hour = parseInt(timeComponents[0]) || 0;
+                    const minute = parseInt(timeComponents[1]) || 0;
+                    const secondStr = timeComponents[2] || '0';
+                    const second = parseFloat(secondStr) || 0;
+                    
+                    const timestamp = new Date(
+                        parseInt(year), 
+                        parseInt(month) - 1, 
+                        parseInt(day), 
+                        hour, 
+                        minute, 
+                        Math.floor(second)
+                    ).getTime();
+                    
+                    if (!isNaN(timestamp)) {
+                        return timestamp;
+                    }
+                }
+            }
+            
+            // Try standard Date parsing
+            const timestamp = new Date(dateStr).getTime();
+            if (!isNaN(timestamp)) {
+                return timestamp;
+            }
+            
+            return null;
+        }
+
+        function normalizeEpochMs(raw) {
+            const n = Number(raw);
+            if (!Number.isFinite(n) || n <= 0) return null;
+            if (n >= 1e14) return null;
+            let ms;
+            if (n >= 1e12) ms = n;
+            else if (n >= 1e9) ms = n * 1000;
+            else return null;
+            const MIN = 631152000000;
+            const MAX = 4102444800000;
+            if (ms < MIN || ms > MAX) return null;
+            return ms;
+        }
+        
+        // Selected files array
+        let selectedFilesArray = [];
+        let availableFilesCache = [];
+
+        // Must match backtesting.html's cleanPairName — see that file for the full rationale.
+        // Short-base tickers (ES, NQ, CL, GC, T, F) used to collapse to "FULL" because the
+        // greedy /[a-zA-Z]{3,5}/ scan would skip past a 2-letter root and latch onto `full`.
+        function cleanPairName(rawName) {
+            if (!rawName) return 'Unknown';
+            let name = String(rawName).replace(/^.*[\/\\]/, '').replace(/\.csv$/i, '');
+            name = name.replace(/^\d{8}_\d{6}_/, '');
+            name = name.replace(/^b\d{2}_\d{4}_firstrate_/, '');
+            name = name.replace(/^firstrate_/, '');
+
+            const CURRENCIES = ['USD','EUR','GBP','JPY','AUD','NZD','CAD','CHF','HKD','SGD','SEK','NOK','DKK','ZAR','TRY','MXN','CNY','BTC','ETH','XAU','XAG'];
+            const META = new Set([
+                'FULL','DAY','WEEK','MONTH','YEAR','HOUR','MIN',
+                'ADJ','UNADJ','CONTIN','CONTINUOUS','SPLIT','DIV','RATIO','ABSOLUTE',
+                '1MIN','5MIN','15MIN','30MIN','1HOUR','1DAY','1WEEK','1MONTH','1H','4H','1D','1W','1MO'
+            ]);
+
+            const parts = name.split('_').filter(Boolean);
+            if (!parts.length) return (rawName || 'Unknown').toUpperCase();
+
+            let seg = parts.find(p => {
+                const u = p.toUpperCase();
+                return !META.has(u) && !/^\d+$/.test(p);
+            }) || parts[0];
+
+            if (/^[A-Za-z]{2,5}-[A-Za-z]{2,5}$/.test(seg)) {
+                const halves = seg.toUpperCase().split('-');
+                return halves[0] + '/' + halves[1];
+            }
+
+            const segU = seg.toUpperCase();
+
+            if (/^[A-Z]{6}$/.test(segU)) {
+                const base = segU.substring(0, 3);
+                const quote = segU.substring(3, 6);
+                if (CURRENCIES.includes(base) || CURRENCIES.includes(quote)) {
+                    return base + '/' + quote;
+                }
+            }
+
+            return segU;
+        }
+
+        function formatRowCount(count) {
+            if (!count) return '';
+            if (count >= 1000000) return (count / 1000000).toFixed(1) + 'M';
+            if (count >= 1000) return (count / 1000).toFixed(0) + 'K';
+            return count.toString();
+        }
+
+        function defaultInstrumentConfigFor(file) {
+            const cached = availableFilesCache.find(function (x) { return String(x.id) === String(file.id); });
+            const meta = cached || file;
+            const raw = meta.original_name || meta.name || meta.filename || file.name || '';
+            const ticker = cleanPairName(raw).replace('/', '');
+            const isJPY = ticker.endsWith('JPY');
+            return {
+                ticker: ticker || 'UNKNOWN',
+                fileId: file.id,
+                fileName: meta.original_name || meta.name || meta.filename || file.name || raw,
+                spread_pips: 1.0,
+                commission_per_lot_per_side: 3.5,
+                pip_size: isJPY ? 0.01 : 0.0001,
+                pip_value_per_lot: isJPY ? 7 : 10,
+                contract_size: 100000,
+                min_lot_size: 0.01,
+                lot_step: 0.01
+            };
+        }
+
+        function parseDecimalInput(raw, fallback) {
+            const normalized = String(raw ?? '')
+                .trim()
+                .replace(/\s+/g, '')
+                .replace(',', '.');
+            const value = parseFloat(normalized);
+            return Number.isFinite(value) ? value : fallback;
+        }
+
+        function rebuildInstrumentTable() {
+            const body = document.getElementById('instrumentTableBody');
+            const hint = document.getElementById('instrumentTableHint');
+            if (!body) return;
+            if (selectedFilesArray.length === 0) {
+                body.innerHTML = '<tr><td colspan="8" style="font-style:italic;color:#64748b;">Select one pair above to configure execution</td></tr>';
+                if (hint) hint.textContent = 'Select exactly one dataset above.';
+                return;
+            }
+            if (hint) hint.textContent = 'One pair — adjust spread, commission, and pip settings for this challenge.';
+            body.innerHTML = selectedFilesArray.map(function (file, idx) {
+                const d = defaultInstrumentConfigFor(file);
+                return (
+                    '<tr>' +
+                    '<td style="padding:8px;"><input class="instrument-input" id="inst_' + idx + '_ticker" value="' + String(d.ticker).replace(/"/g, '&quot;') + '"></td>' +
+                    '<td style="padding:8px;"><input class="instrument-input" type="text" inputmode="decimal" id="inst_' + idx + '_spread" value="' + d.spread_pips + '"></td>' +
+                    '<td style="padding:8px;"><input class="instrument-input" type="text" inputmode="decimal" id="inst_' + idx + '_commission" value="' + d.commission_per_lot_per_side + '"></td>' +
+                    '<td style="padding:8px;"><input class="instrument-input" type="text" inputmode="decimal" id="inst_' + idx + '_pipSize" value="' + d.pip_size + '"></td>' +
+                    '<td style="padding:8px;"><input class="instrument-input" type="text" inputmode="decimal" id="inst_' + idx + '_pipValue" value="' + d.pip_value_per_lot + '"></td>' +
+                    '<td style="padding:8px;"><input class="instrument-input" type="number" step="1" min="1" id="inst_' + idx + '_contract" value="' + d.contract_size + '"></td>' +
+                    '<td style="padding:8px;"><input class="instrument-input" type="text" inputmode="decimal" id="inst_' + idx + '_minLot" value="' + d.min_lot_size + '"></td>' +
+                    '<td style="padding:8px;"><input class="instrument-input" type="text" inputmode="decimal" id="inst_' + idx + '_lotStep" value="' + d.lot_step + '"></td>' +
+                    '</tr>'
+                );
+            }).join('');
+        }
+
+        function collectInstrumentConfigs() {
+            return selectedFilesArray.map(function (file, idx) {
+                const tickerEl = document.getElementById('inst_' + idx + '_ticker');
+                const ticker = String(tickerEl && tickerEl.value ? tickerEl.value : '').toUpperCase().replace('/', '');
+                const defaults = defaultInstrumentConfigFor(file);
+                return {
+                    ticker: ticker || defaults.ticker,
+                    fileId: file.id,
+                    fileName: defaults.fileName,
+                    spread_pips: parseDecimalInput(document.getElementById('inst_' + idx + '_spread') && document.getElementById('inst_' + idx + '_spread').value, defaults.spread_pips),
+                    commission_per_lot_per_side: parseDecimalInput(document.getElementById('inst_' + idx + '_commission') && document.getElementById('inst_' + idx + '_commission').value, defaults.commission_per_lot_per_side),
+                    pip_size: parseDecimalInput(document.getElementById('inst_' + idx + '_pipSize') && document.getElementById('inst_' + idx + '_pipSize').value, defaults.pip_size),
+                    pip_value_per_lot: parseDecimalInput(document.getElementById('inst_' + idx + '_pipValue') && document.getElementById('inst_' + idx + '_pipValue').value, defaults.pip_value_per_lot),
+                    contract_size: parseDecimalInput(document.getElementById('inst_' + idx + '_contract') && document.getElementById('inst_' + idx + '_contract').value, defaults.contract_size),
+                    min_lot_size: parseDecimalInput(document.getElementById('inst_' + idx + '_minLot') && document.getElementById('inst_' + idx + '_minLot').value, defaults.min_lot_size),
+                    lot_step: parseDecimalInput(document.getElementById('inst_' + idx + '_lotStep') && document.getElementById('inst_' + idx + '_lotStep').value, defaults.lot_step)
+                };
+            });
+        }
+        
+        // Initialize file dropdown when DOM is ready
+        function initFileDropdown() {
+            const fileSelectBtn = document.getElementById('fileSelectBtn');
+            const fileDropdown = document.getElementById('fileDropdown');
+            
+            if (!fileSelectBtn || !fileDropdown) {
+                console.log('File dropdown elements not found, retrying...');
+                setTimeout(initFileDropdown, 100);
+                return;
+            }
+            
+            function toggleFileDropdown(e) {
+                if (e) e.stopPropagation();
+                fileDropdown.style.display = fileDropdown.style.display === 'none' ? 'block' : 'none';
+            }
+            fileSelectBtn.addEventListener('click', function (e) {
+                e.stopPropagation();
+                toggleFileDropdown(e);
+            });
+            var fileAreaTrigger = document.getElementById('fileAreaTrigger');
+            if (fileAreaTrigger) {
+                fileAreaTrigger.addEventListener('click', function(e) {
+                    if (e.target === fileSelectBtn || (fileSelectBtn && fileSelectBtn.contains(e.target))) return;
+                    toggleFileDropdown(e);
+                });
+            }
+            
+            // Close dropdown when clicking outside the file row + dropdown (not only the small Browse button)
+            document.addEventListener('click', function(e) {
+                const fileArea = document.getElementById('fileAreaTrigger');
+                if (
+                    fileDropdown.contains(e.target) ||
+                    (fileArea && fileArea.contains(e.target))
+                ) {
+                    return;
+                }
+                fileDropdown.style.display = 'none';
+            });
+            
+            // Load files on init
+            loadAvailableFiles();
+            
+            console.log('✅ File dropdown initialized');
+        }
+        
+        // Run when DOM is ready
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initFileDropdown);
+        } else {
+            initFileDropdown();
+        }
+        
+        function closeFileDropdown() {
+            var dd = document.getElementById('fileDropdown');
+            if (dd) dd.style.display = 'none';
+        }
+
+        /** API may return numeric ids; DOM/onclick passes strings — compare coerced */
+        function sameFileId(a, b) {
+            return String(a) === String(b);
+        }
+
+        // Toggle file selection
+        function toggleFileSelection(fileId, fileName) {
+            const index = selectedFilesArray.findIndex(function (f) { return sameFileId(f.id, fileId); });
+            if (index === -1) {
+                // Prop firm: exactly one pair — new selection replaces any previous file
+                selectedFilesArray = [{ id: fileId, name: fileName }];
+            } else {
+                selectedFilesArray.splice(index, 1);
+            }
+            updateSelectedFilesUI();
+            updateFileListUI();
+            closeFileDropdown();
+        }
+        
+        // Remove file from selection
+        function removeSelectedFile(fileId) {
+            selectedFilesArray = selectedFilesArray.filter(function (f) { return !sameFileId(f.id, fileId); });
+            updateSelectedFilesUI();
+            updateFileListUI();
+        }
+        
+        // Update the selected files display
+        function updateSelectedFilesUI() {
+            const container = document.getElementById('selectedFilesContainer');
+            const hiddenInput = document.getElementById('selectedFiles');
+            
+            hiddenInput.value = JSON.stringify(selectedFilesArray);
+            
+            var summaryEl = document.getElementById('fileAreaSummary');
+            if (selectedFilesArray.length === 0) {
+                container.innerHTML = '';
+                if (summaryEl) {
+                    summaryEl.textContent = 'No files selected — select one or more datasets to backtest';
+                }
+                rebuildInstrumentTable();
+                return;
+            }
+
+            var names = selectedFilesArray.map(function (file) {
+                var cached = availableFilesCache.find(function (x) { return String(x.id) === String(file.id); });
+                var raw = cached ? (cached.original_name || cached.name || cached.filename) : file.name;
+                var pair = cleanPairName(raw || '');
+                return pair || raw || file.name;
+            });
+            if (summaryEl) {
+                summaryEl.textContent = names.length + ' file' + (names.length === 1 ? '' : 's') + ' — ' + names.slice(0, 3).join(', ') + (names.length > 3 ? '…' : '');
+            }
+
+            container.innerHTML = selectedFilesArray.map(function (file) {
+                const cached = availableFilesCache.find(function (x) { return String(x.id) === String(file.id); });
+                const raw = cached ? (cached.original_name || cached.name || cached.filename) : file.name;
+                const pair = cleanPairName(raw || '');
+                const label = pair || raw || file.name;
+                return (
+                    '<span style="display: inline-flex; align-items: center; gap: 6px; background: rgba(234,88,12,0.1); border: 1px solid rgba(234,88,12,0.25); padding: 4px 10px; border-radius: 8px; font-size: 11px; color: #fb923c;">' +
+                    label +
+                    '<button type="button" onclick="removeSelectedFile(\'' + String(file.id).replace(/'/g, "\\'") + '\')" style="background: none; border: none; color: #94a3b8; cursor:default; padding: 0; font-size: 14px; line-height: 1;">&times;</button>' +
+                    '</span>'
+                );
+            }).join('');
+            
+            if (selectedFilesArray.length > 0) {
+                loadDateRangeFromFile(selectedFilesArray[0].id);
+            }
+            rebuildInstrumentTable();
+        }
+        
+        // Update file list checkboxes (pair labels like standard backtest)
+        function updateFileListUI() {
+            const fileList = document.getElementById('fileList');
+            if (availableFilesCache.length === 0) return;
+
+            const pairCounts = {};
+            availableFilesCache.forEach(function (file) {
+                const raw = file.original_name || file.name || file.filename || '';
+                const pair = cleanPairName(raw);
+                pairCounts[pair] = (pairCounts[pair] || 0) + 1;
+            });
+
+            fileList.innerHTML = availableFilesCache.map(function (file) {
+                const isSelected = selectedFilesArray.some(function (f) { return sameFileId(f.id, file.id); });
+                const rawName = file.original_name || file.name || file.filename || file.symbol || ('File ' + file.id);
+                const pairName = cleanPairName(rawName);
+                const rows = file.row_count ? formatRowCount(file.row_count) : '';
+                const hasDupes = pairCounts[pairName] > 1;
+                const displayName = hasDupes && rows ? pairName + ' (' + rows + ')' : pairName;
+                const safeToggle = rawName.replace(/'/g, "\\'");
+                return (
+                    '<label class="pf-file-dropdown-label' + (isSelected ? ' pf-file-row--selected' : '') + '">' +
+                    '<input type="checkbox" class="pf-file-checkbox" ' + (isSelected ? 'checked' : '') + ' onchange="toggleFileSelection(\'' + file.id + '\', \'' + safeToggle + '\')">' +
+                    '<div class="pf-file-row-main">' +
+                    '<span class="pf-file-row-name">' + displayName + '</span>' +
+                    '<span class="pf-file-row-meta">' + (rows ? rows + ' candles' : '') + '</span>' +
+                    '</div></label>'
+                );
+            }).join('');
+        }
+        
+        // Load available files from API
+        async function loadAvailableFiles() {
+            const fileList = document.getElementById('fileList');
+            
+            try {
+                console.log('🔄 Fetching files from /api/files...');
+                
+                fileList.innerHTML = '<div style="color: #64748b; padding: 12px; text-align: center;">Loading files...</div>';
+                
+                const response = await fetch('/api/files');
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                
+                const data = await response.json();
+                
+                // Handle multiple response formats
+                let files = [];
+                if (Array.isArray(data)) {
+                    files = data;
+                } else if (data.files && Array.isArray(data.files)) {
+                    files = data.files;
+                } else if (typeof data === 'object') {
+                    files = Object.values(data).find(val => Array.isArray(val)) || [];
+                }
+                
+                // Add id to each file if missing
+                files = files.map((file, idx) => ({
+                    ...file,
+                    id: file.id || file.filename || file.name || `file_${idx}`
+                }));
+                
+                console.log(`📁 Found ${files.length} files`);
+                
+                if (!files || files.length === 0) {
+                    fileList.innerHTML = '<div style="color: #64748b; padding: 12px; text-align: center;">No files available - Upload one below</div>';
+                    return;
+                }
+                
+                // Sort files by name
+                files.sort((a, b) => {
+                    const nameA = (a.original_name || a.name || a.filename || '').toLowerCase();
+                    const nameB = (b.original_name || b.name || b.filename || '').toLowerCase();
+                    return nameA.localeCompare(nameB);
+                });
+                
+                availableFilesCache = files;
+                updateFileListUI();
+                
+                console.log(`✅ Successfully loaded ${files.length} files`);
+            } catch (error) {
+                console.error('❌ Error loading files:', error);
+                fileList.innerHTML = '<div style="color: #ef4444; padding: 12px; text-align: center;">Error loading files - Click refresh</div>';
+            }
+        }
+        
+        // Load date range from selected file
+        async function loadDateRangeFromFile(fileId) {
+            if (!fileId) return;
+            
+            try {
+                console.log(`📅 Loading date range from file ${fileId}...`);
+                
+                const response = await fetch(`/api/file/${fileId}?offset=0&limit=1`);
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                
+                const responseData = await response.json();
+                if (!responseData.data) {
+                    console.warn('⚠️ No data in response');
+                    return;
+                }
+                
+                const lines = responseData.data.trim().split('\n');
+                if (lines.length < 2) {
+                    console.warn('⚠️ Not enough data');
+                    return;
+                }
+                
+                const header = lines[0].split(',').map(function (h) { return h.replace(/^\uFEFF/g, '').trim(); });
+                const firstRowValues = lines[1].split(',');
+                
+                const firstRow = {};
+                header.forEach((key, index) => {
+                    firstRow[key] = firstRowValues[index];
+                });
+                
+                let firstTimestamp = null;
+                
+                // Try standard timestamp fields (Binance CSV: numeric "timestamp" ms)
+                if (firstRow.timestamp !== undefined && firstRow.timestamp !== '' && /^\d+$/.test(String(firstRow.timestamp).trim())) {
+                    firstTimestamp = parseInt(String(firstRow.timestamp).trim(), 10);
+                } else if (firstRow.t) {
+                    firstTimestamp = firstRow.t;
+                } else if (firstRow.time) {
+                    firstTimestamp = firstRow.time;
+                } else if (firstRow.timestamp) {
+                    firstTimestamp = firstRow.timestamp;
+                } else if (firstRow['<DTYYYYMMDD>'] && firstRow['<TIME>']) {
+                    const dateStr = String(firstRow['<DTYYYYMMDD>']);
+                    const timeStr = String(firstRow['<TIME>']).padStart(6, '0');
+                    const year = dateStr.substring(0, 4);
+                    const month = dateStr.substring(4, 6);
+                    const day = dateStr.substring(6, 8);
+                    const hour = timeStr.substring(0, 2);
+                    const minute = timeStr.substring(2, 4);
+                    const second = timeStr.substring(4, 6);
+                    firstTimestamp = new Date(`${year}-${month}-${day}T${hour}:${minute}:${second}`).getTime();
+                } else {
+                    // Search for any field with date/time
+                    const keys = Object.keys(firstRow);
+                    for (let key of keys) {
+                        if (key.toLowerCase().includes('date') || key.toLowerCase().includes('time')) {
+                            const value = firstRow[key];
+                            const timestamp = parseFlexibleDate(value);
+                            if (timestamp) {
+                                firstTimestamp = timestamp;
+                                console.log(`✅ Found date in field "${key}": ${value}`);
+                                break;
+                            }
+                        }
+                    }
+                }
+                
+                if (!firstTimestamp) {
+                    console.error('❌ Cannot find date/time field in data');
+                    return;
+                }
+                if (typeof firstTimestamp === 'string' && /^\d+$/.test(String(firstTimestamp).trim())) {
+                    firstTimestamp = parseInt(firstTimestamp, 10);
+                }
+                
+                const normFirst = normalizeEpochMs(firstTimestamp);
+                const firstDate = new Date(normFirst != null ? normFirst : firstTimestamp);
+                if (isNaN(firstDate.getTime())) {
+                    console.error('❌ Invalid first row timestamp');
+                    return;
+                }
+                console.log('📅 First date detected:', firstDate.toLocaleString());
+                
+                // Get last row
+                const totalRows = responseData.total || 30000;
+                const lastOffset = Math.max(0, totalRows - 1);
+                
+                const response2 = await fetch(`/api/file/${fileId}?offset=${lastOffset}&limit=1`);
+                const lastResponseData = await response2.json();
+                
+                let lastDate = firstDate;
+                if (lastResponseData.data) {
+                    const lastLines = lastResponseData.data.trim().split('\n');
+                    if (lastLines.length >= 2) {
+                        const lastRowValues = lastLines[lastLines.length - 1].split(',');
+                        const lastRow = {};
+                        header.forEach((key, index) => {
+                            lastRow[key] = lastRowValues[index];
+                        });
+                        
+                        let lastTimestamp = null;
+                        
+                        if (lastRow.timestamp !== undefined && lastRow.timestamp !== '' && /^\d+$/.test(String(lastRow.timestamp).trim())) {
+                            lastTimestamp = parseInt(String(lastRow.timestamp).trim(), 10);
+                        } else if (lastRow.t) {
+                            lastTimestamp = lastRow.t;
+                        } else if (lastRow.time) {
+                            lastTimestamp = lastRow.time;
+                        } else if (lastRow.timestamp) {
+                            lastTimestamp = lastRow.timestamp;
+                        } else if (lastRow['<DTYYYYMMDD>'] && lastRow['<TIME>']) {
+                            const dateStr = String(lastRow['<DTYYYYMMDD>']);
+                            const timeStr = String(lastRow['<TIME>']).padStart(6, '0');
+                            const year = dateStr.substring(0, 4);
+                            const month = dateStr.substring(4, 6);
+                            const day = dateStr.substring(6, 8);
+                            const hour = timeStr.substring(0, 2);
+                            const minute = timeStr.substring(2, 4);
+                            const second = timeStr.substring(4, 6);
+                            lastTimestamp = new Date(`${year}-${month}-${day}T${hour}:${minute}:${second}`).getTime();
+                        } else {
+                            const keys = Object.keys(lastRow);
+                            for (let key of keys) {
+                                if (key.toLowerCase().includes('date') || key.toLowerCase().includes('time')) {
+                                    const value = lastRow[key];
+                                    const timestamp = parseFlexibleDate(value);
+                                    if (timestamp) {
+                                        lastTimestamp = timestamp;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        
+                        if (lastTimestamp) {
+                            if (typeof lastTimestamp === 'string' && /^\d+$/.test(String(lastTimestamp).trim())) {
+                                lastTimestamp = parseInt(lastTimestamp, 10);
+                            }
+                            const normLast = normalizeEpochMs(lastTimestamp);
+                            lastDate = new Date(normLast != null ? normLast : lastTimestamp);
+                            console.log('📅 Last date detected:', lastDate.toLocaleString());
+                        }
+                    }
+                }
+                
+                // Same behavior as backtesting.html: full datetime range, editable within min/max
+                const startDateInput = document.getElementById('startDate');
+                const endDateInput = document.getElementById('endDate');
+                const hintEl = document.getElementById('testingPeriodHint');
+                
+                if (startDateInput && endDateInput) {
+                    const minStr = firstDate.toISOString().slice(0, 16);
+                    const maxStr = lastDate.toISOString().slice(0, 16);
+                    startDateInput.min = minStr;
+                    startDateInput.max = maxStr;
+                    endDateInput.min = minStr;
+                    endDateInput.max = maxStr;
+                    startDateInput.value = minStr;
+                    endDateInput.value = maxStr;
+                    startDateInput.removeAttribute('disabled');
+                    endDateInput.removeAttribute('disabled');
+                    
+                    if (hintEl) {
+                        hintEl.textContent = 'Available data in file: ' + firstDate.toLocaleString() + ' — ' + lastDate.toLocaleString() + '. You can narrow the window; stay within the range above.';
+                    }
+                    console.log(`✅ Date range: ${firstDate.toLocaleString()} to ${lastDate.toLocaleString()}`);
+                }
+                
+            } catch (error) {
+                console.error('❌ Error loading date range:', error);
+            }
+        }
+        
+        
+        // Note: Files are loaded by initFileDropdown() above
+        
+        // Handle back to sessions - close iframe if in modal, otherwise navigate
+        function handleBackToSessions() {
+            const isInIframe = window.self !== window.top;
+            if (isInIframe) {
+                // Close the iframe modal by calling parent function
+                window.parent.closePropFirmIframe();
+            } else {
+                // Navigate normally
+                window.location.href = '/';
+            }
+        }
+        
+        // Embedded in dashboard iframe: parent already dims the page — drop inner full-screen overlay
+        if (window.self !== window.top) {
+            document.documentElement.classList.add('pf-embedded');
+            document.body.classList.add('pf-embedded');
+            const topBar = document.querySelector('.top-bar');
+            if (topBar) {
+                topBar.style.display = 'none';
+            }
+            const modalCloseBtn = document.querySelector('.pf-modal-header .close-btn');
+            if (modalCloseBtn) {
+                modalCloseBtn.style.display = 'none';
+            }
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "name": "talaria-trading-chart-runtime",
+  "version": "1.4.30",
+  "private": true,
+  "scripts": {
+    "sync-env": "node scripts/sync-chart-env.mjs",
+    "version:bump": "node scripts/bump-chart-engine-build.mjs",
+    "build:chart-client": "node scripts/build-chart-client-bundle.mjs",
+    "build": "npm run version:bump && npm run build:chart-client",
+    "bundle-fonts": "node scripts/bundle-self-hosted-fonts.mjs"
+  },
+  "dependencies": {
+    "dukascopy-node": "1.46.3"
+  },
+  "devDependencies": {
+    "terser": "^5.37.0"
+  }
+}

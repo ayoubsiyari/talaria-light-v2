@@ -1,0 +1,1924 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>window.__TALARIA_CHART_BUILD_ID='20260723b12';try{console.info('[Talaria] chart build',window.__TALARIA_CHART_BUILD_ID);}catch(_){}</script>
+    <title>Talaria — V9 Live</title>
+    <link rel="manifest" href="/chart/manifest.webmanifest?v=20260723b12" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/chart/pwa/icon-32.png?v=20260723b12" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/chart/pwa/icon-192.png?v=20260723b12" />
+    <meta name="theme-color" content="#07080E" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Talaria Chart" />
+    <link rel="apple-touch-icon" href="/chart/pwa/icon-192.png?v=20260723b12" />
+    <script>
+    (function () {
+        try {
+            var p = new URLSearchParams(window.location.search);
+            var m = p.get('mode');
+            if (m === 'backtest' || m === 'propfirm') document.documentElement.classList.add('bt-preload');
+        } catch (e) {}
+    })();
+    </script>
+    <script>
+    (function () {
+        function allowNative(t) {
+            if (!t || !t.closest) return false;
+            return !!t.closest('input,textarea,select,option,[contenteditable="true"],[contenteditable=""]');
+        }
+        function shouldBlock(t) {
+            if (!t || !t.closest) return false;
+            if (allowNative(t)) return false;
+            if (document.documentElement.classList.contains('multichart-embed')) return true;
+            if (t.closest('[data-v9-app]')) return true;
+            if (!document.querySelector('[data-v9-app]') && !document.getElementById('chartCanvas')) return false;
+            return !!t.closest(
+                '#chart-container,#chartWrapper,.chart-wrapper,#panels-container,#chartCanvas,' +
+                '.linked-pane-wrapper,.chart-context-menu,.tv-context-menu,.drawing-style-editor,' +
+                '.drawing-toolbar,.chart-settings-modal,.settings-sidebar,#compareModalOverlay,' +
+                '.compare-modal-overlay,[data-multichart-grid],[data-v9-chrome],[data-chart-ui]'
+            );
+        }
+        document.addEventListener('contextmenu', function (e) {
+            if (e && e.target && shouldBlock(e.target)) e.preventDefault();
+        }, true);
+    })();
+    </script>
+
+    <!-- ──────────────────────────────────────────────────────────────────
+         MULTICHART EMBED SHIM (Phase 7.2.1 foundation — SOURCE OF TRUTH)
+         `npm run build:live` ships this to chart/dist-v9/index.html, then
+         sync-v9-to-homepage.mjs mirrors it to homepage/public/chart/dist-v9.
+         FULLY GATED on ?multichart=1 — no-op on plain /chart/.
+         When present (only inside future MultichartGrid iframes from Phase
+         7.2.2), hides [data-v9-chrome="1"] chrome and loads the verified
+         bridge stack from /chart/multichart-prod/.
+         ────────────────────────────────────────────────────────────────── -->
+    <script>
+    (function () {
+        try {
+            var p = new URLSearchParams(window.location.search);
+            if (p.get('multichart') !== '1') return;
+            document.documentElement.classList.add('multichart-embed');
+            // Iframe panels skip host-only modules (screenshot/compare/alert) to
+            // cut per-panel JS parse + runtime memory. All their chart.js call
+            // sites are guarded, so absence is safe. See __loadHostOnlyScript.
+            try { window.__TALARIA_EMBED_LITE = true; } catch (_) {}
+            // Defense in depth: even though MultichartGrid no longer forwards
+            // mode=backtest|propfirm into iframe panels, strip bt-preload here
+            // in case anything else (legacy code, future regressions) sets it.
+            // Without this strip the bt-preload script's css rule
+            //   html.bt-preload #root { visibility: hidden; }
+            // would keep the React tree invisible and the #backtestingLoader
+            // splash (the "Talaria-Log" loading screen) would cover every
+            // panel for ~1-2s while the per-iframe autoLoadBacktestingData
+            // pipeline runs. We don't want either inside multichart panels.
+            try { document.documentElement.classList.remove('bt-preload'); } catch (_) {}
+            var styleEl = document.createElement('style');
+            styleEl.id = 'multichart-embed-style';
+            styleEl.textContent = [
+                'html.multichart-embed [data-v9-chrome="1"] { display: none !important; }',
+                'html.multichart-embed, html.multichart-embed body { height: 100% !important; min-height: 0 !important; overflow: hidden !important; background: #07080E !important; }',
+                'html.multichart-embed #root { padding: 0 !important; margin: 0 !important; visibility: visible !important; height: 100% !important; min-height: 0 !important; }',
+                'html.multichart-embed [data-v9-app] { height: 100% !important; min-height: 0 !important; padding-left: 0 !important; }',
+                'html.multichart-embed #chart-container, html.multichart-embed #chartWrapper { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; }',
+                /* Keep symbol · TF · OHLC legend visible on B/C/D tiles (same as panel A). */
+                'html.multichart-embed #chartWrapper .ohlc-info, html.multichart-embed .ohlc-info { display: flex !important; visibility: visible !important; opacity: 1 !important; z-index: 25 !important; pointer-events: none !important; }',
+                /* Force the splash overlay off in iframe panels regardless of any later
+                   class additions (chart.js can re-add active to #backtestingLoader). */
+                'html.multichart-embed #backtestingLoader,',
+                'html.multichart-embed #backtestingLoader.active { display: none !important; }',
+                /* Legacy shape settings must never paint inside iframe tiles — parent shell opens them. */
+                'html.multichart-embed .tv-settings-modal { display: none !important; visibility: hidden !important; pointer-events: none !important; }',
+                /* Parent V9 tlBar is the only floating toolbar in multichart — hide legacy duplicate. */
+                'html.multichart-embed #drawing-toolbar, html.multichart-embed .drawing-toolbar { display: none !important; visibility: hidden !important; pointer-events: none !important; }',
+                /* Parent shell owns the single bottom-left watermark — hide per-tile duplicates. */
+                'html.multichart-embed .chart-brand,',
+                'html.multichart-embed a.brand-lockup,',
+                'html.multichart-embed div.brand-lockup,',
+                'html.multichart-embed #chartWrapper .logo-top,',
+                'html.multichart-embed #chartWrapper .logo-bottom { display: none !important; visibility: hidden !important; pointer-events: none !important; }',
+            ].join('\n');
+            document.head.appendChild(styleEl);
+            document.addEventListener('DOMContentLoaded', function () {
+                document.body.classList.add('multichart-embed');
+                /* Belt-and-suspenders: if bt-preload got re-added between the head
+                   strip above and DOMContentLoaded (race with the bt-preload script
+                   in some load orders), strip it again now. */
+                try { document.documentElement.classList.remove('bt-preload'); } catch (_) {}
+            }, { once: true });
+            var V = '20260723b12';
+            function inject(src) {
+                var s = document.createElement('script');
+                s.src = src + '?v=' + V;
+                // Dynamic scripts default to async=true → execution order is NOT guaranteed.
+                // sync-bridge.js requires MultichartGuards from engine-api-guards.js first.
+                s.async = false;
+                document.head.appendChild(s);
+            }
+            inject('/chart/multichart-prod/engine-api-guards.js');
+            inject('/chart/multichart-prod/sync-bridge.js');
+            inject('/chart/multichart-prod/embed-bridge.js');
+            // Phase 7.2.4: per-panel command receiver. Listens for
+            // `panel-cmd` postMessages from the parent topbar (timeframe
+            // buttons, file picker, future indicator/drawing commands)
+            // and applies them to this iframe's window.chart.
+            inject('/chart/multichart-prod/panel-cmd-bridge.js');
+        } catch (e) {
+            try { console.error('[multichart-shim] failed:', e); } catch (_) {}
+        }
+    })();
+    </script>
+
+    <!-- Self-hosted fonts (no Google CDN — avoids CSP / offline failures) -->
+    <link rel="stylesheet" href="/chart/fonts/talaria-fonts.css?v=20260723b12" />
+
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body, #root { width: 100%; height: 100%; overflow: hidden; background: #07080E; }
+
+        /* Single-layout default for main tiles. Multi-panel: panel-manager.applyLayout() sets
+           width/height/left/top as INLINE styles — React must not own #chartWrapper geometry or
+           each re-render replaces the whole style attribute and drops panel placement (wrapper
+           goes full #chart-container and paints over #panels-container → duplicate main UI). */
+        #chartWrapper.chart-wrapper {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            box-sizing: border-box;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+
+        /* Canvas + drawing-svg sit inside the V9 chart-area div.
+           They fill their parent so chart.js renders into the available space.
+           Pointer events stay on the canvas; SVG is for drawings only. */
+        #chartCanvas {
+            position: absolute; inset: 0;
+            width: 100%; height: 100%;
+            display: block;
+            background: transparent;
+            touch-action: none;
+            -webkit-tap-highlight-color: transparent;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+        /* Drawing overlay — layout only here; pointer-events + z-index are driven by chart.js / drawingToolsManager
+           (see DrawingManager._updateAxisZonePointerEvents, Chart.updateSVGPointerEvents). */
+        #drawingSvg {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 2;
+            overflow: hidden;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+        #drawingSvg.drawing {
+            pointer-events: all;
+            cursor: crosshair;
+        }
+        /* Drawing hover: do not mirror old line/rect/circle :hover + drop-shadow (sub-element
+           flash + jank). Selection + resize handles are driven in JS (drawing-tools-manager). */
+        #chart-container #drawingSvg text {
+            transition: opacity 0.15s ease;
+            user-select: none;
+        }
+        #priceAxisZone, #timeAxisZone {
+            position: absolute;
+            background: transparent;
+            z-index: 5;
+        }
+        /* Match chart.js margin (30px bottom). Time strip = grab zone only — thin so canvas labels
+           sit above it (Chromium can occlude fillText under a full-width transparent sibling). */
+        /* Narrow strip — canvas draws price labels in the 60px margin; full-width overlay hid them in Chromium. */
+        #priceAxisZone { right: 0; top: 5px; bottom: 30px; width: 14px; cursor: ns-resize; }
+        #timeAxisZone  { left: 0; right: 60px; bottom: 0; height: 10px; cursor: ew-resize; }
+
+        /* ──────────────────────────────────────────────────────────────
+           Crosshair + price/time labels.
+           chart.js scopes those nodes to `canvas.parentElement` (same as legacy
+           chart-wrapper): never use `document.querySelector` for crosshair DOM,
+           because V9 puts `#panels-container` before `#chartWrapper` — the first
+           match would be a panel slot and mouse coords (main canvas) would
+           misalign. The styling here mirrors legacy chart/index.html.
+           ────────────────────────────────────────────────────────────── */
+        .crosshair-vertical,
+        .crosshair-horizontal {
+            position: absolute;
+            pointer-events: none;
+            z-index: 10;
+            display: none;
+        }
+        .crosshair-vertical {
+            width: 1px;
+            height: 100%;
+            background: repeating-linear-gradient(
+                to bottom,
+                rgba(150, 155, 165, 0.8) 0px,
+                rgba(150, 155, 165, 0.8) 6px,
+                transparent 6px,
+                transparent 10px
+            );
+        }
+        .crosshair-horizontal {
+            width: 100%;
+            height: 1px;
+            background: repeating-linear-gradient(
+                to right,
+                rgba(150, 155, 165, 0.8) 0px,
+                rgba(150, 155, 165, 0.8) 6px,
+                transparent 6px,
+                transparent 10px
+            );
+        }
+        .price-label,
+        .time-label {
+            position: absolute;
+            pointer-events: none;
+            z-index: 20;
+            display: none;
+            font-family: 'Roboto', -apple-system, BlinkMacSystemFont, sans-serif;
+            white-space: nowrap;
+        }
+        .price-label {
+            background: #434651;
+            color: #ffffff;
+            padding: 4px 6px;
+            font-size: 12px;
+            font-weight: 500;
+            border-radius: 2px;
+            letter-spacing: 0.2px;
+        }
+        .time-label {
+            background: #131722;
+            color: #ffffff;
+            padding: 3px 8px;
+            font-size: 12px;
+            font-weight: 500;
+            border-radius: 0;
+            letter-spacing: 0;
+            font-variant-numeric: tabular-nums;
+            line-height: 1.25;
+            bottom: 6px;
+            top: auto !important;
+        }
+
+        /* ── Multi-panel selection ring + resize handles (mirror chart/legacy-index.html) ──
+           panel-manager adds .panel-selected, .panel-selection-frame, .panel-resize-handle */
+        /* Exclude .panel-resize-handle — #chart-container * loses borders via border:none !important,
+           which strips the thin side borders that widen the grab hit area (legacy keeps handles usable).
+           Also exclude the V9 multi-panel focus frame ([data-multichart-focus-frame]) and the legacy
+           per-iframe focus border ([data-multichart-focus-border]) — see MultichartGrid.jsx. Without
+           these exclusions the unified blue selection ring (3px solid #2962ff + outer/inset glow)
+           that React paints over the focused panel was being stripped, so clicking a panel showed
+           no visual "this is selected" state. */
+        #chart-container canvas,
+        #chart-container *:not(.panel-resize-handle):not([data-multichart-focus-frame]):not([data-multichart-focus-border]) {
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-user-drag: none;
+            -webkit-touch-callout: none;
+            border: none !important;
+            outline: none !important;
+            box-shadow: none !important;
+        }
+
+        /* ── Forced visibility for the V9 unified focus frame ──
+           Belt-and-suspenders: even if the strip rule above ever matches the
+           focus overlay because of a future selector regression, the
+           [data-multichart-focus-frame] / [data-multichart-focus-border]
+           elements WILL still paint their TradingView-style blue ring. These
+           rules are intentionally id-anchored at #chart-container so they win
+           against the universal selector strip rule by specificity alone, and
+           they come AFTER the strip rule in source order, so on specificity
+           ties they win the cascade. */
+        #chart-container [data-multichart-focus-frame],
+        #chart-container [data-multichart-focus-border] {
+            border: 0.75px solid #2962ff !important;
+            box-shadow:
+                0 0 6px 1px rgba(41, 98, 255, 0.35),
+                inset 0 0 6px rgba(41, 98, 255, 0.18) !important;
+            outline: none !important;
+            pointer-events: none !important;
+            box-sizing: border-box !important;
+        }
+
+        .panel-select-bar {
+            display: none;
+        }
+        #chart-container .panel-selected {
+            position: relative;
+            z-index: 6;
+        }
+        #chart-container .panel-selected::after {
+            content: '';
+            position: absolute;
+            inset: 0;
+            box-sizing: border-box;
+            border: 3px solid rgba(65, 154, 255, 0.84) !important;
+            box-shadow: inset 0 0 0 1px rgba(65, 154, 255, 0.24), 0 0 10px rgba(41, 98, 255, 0.32) !important;
+            border-radius: 2px;
+            pointer-events: none;
+            z-index: 5000;
+        }
+        #chart-container > .panel-selection-frame {
+            position: absolute;
+            border: 3px solid rgba(65, 154, 255, 0.84) !important;
+            box-shadow: 0 0 10px rgba(41, 98, 255, 0.32) !important;
+            border-radius: 2px;
+            pointer-events: none;
+            box-sizing: border-box;
+            z-index: 250;
+        }
+        .chart-panel,
+        #chartWrapper {
+            border: none !important;
+            box-sizing: border-box !important;
+            overflow: hidden;
+        }
+        .panel-resize-handle {
+            position: absolute;
+            z-index: 200;
+            pointer-events: auto;
+            transition: background-color 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+        }
+        .panel-resize-handle.vertical {
+            cursor: col-resize;
+            width: 1.875px;
+            transform: translateX(-0.9375px);
+            background: transparent;
+            border-left: 0.75px solid transparent;
+            border-right: 0.75px solid transparent;
+            border-top: none;
+            border-bottom: none;
+            box-sizing: border-box;
+            background-clip: content-box;
+            background-color: #ffffff;
+        }
+        .panel-resize-handle.horizontal {
+            cursor: row-resize;
+            height: 1.875px;
+            transform: translateY(-0.9375px);
+            background: transparent;
+            border-top: 0.75px solid transparent;
+            border-bottom: 0.75px solid transparent;
+            border-left: none;
+            border-right: none;
+            box-sizing: border-box;
+            background-clip: content-box;
+            background-color: #ffffff;
+        }
+        .panel-resize-handle.vertical:hover {
+            background-color: #ffffff;
+            box-shadow: 0 0 0 1px rgba(41, 98, 255, 0.55), 0 0 14px rgba(41, 98, 255, 0.85) !important;
+            filter: drop-shadow(0 0 8px rgba(41, 98, 255, 0.8)) !important;
+        }
+        .panel-resize-handle.horizontal:hover {
+            background-color: #ffffff;
+            box-shadow: 0 0 0 1px rgba(41, 98, 255, 0.55), 0 0 14px rgba(41, 98, 255, 0.85) !important;
+            filter: drop-shadow(0 0 8px rgba(41, 98, 255, 0.8)) !important;
+        }
+        #chart-container .panel-resize-handle.vertical:hover,
+        #chart-container .panel-resize-handle.horizontal:hover {
+            box-shadow: 0 0 0 1px rgba(41, 98, 255, 0.55), 0 0 14px rgba(41, 98, 255, 0.85) !important;
+            filter: drop-shadow(0 0 8px rgba(41, 98, 255, 0.8)) !important;
+        }
+        .panel-resize-handle.vertical.dragging {
+            background-color: #2962ff !important;
+        }
+        .panel-resize-handle.horizontal.dragging {
+            background-color: #2962ff !important;
+        }
+        body.light-mode .panel-resize-handle.vertical,
+        body.light-mode .panel-resize-handle.horizontal {
+            background-color: #ffffff;
+        }
+        body.light-mode .panel-resize-handle.vertical:hover,
+        body.light-mode .panel-resize-handle.horizontal:hover {
+            background-color: #ffffff;
+        }
+        body.light-mode .panel-resize-handle.vertical.dragging,
+        body.light-mode .panel-resize-handle.horizontal.dragging {
+            background-color: #2962ff !important;
+        }
+
+        /* Multi-panel + main #chartWrapper: same OHLC layout as panel-manager (chart.js updates these).
+           Panel .panel-canvas is z-index:1 — OHLC needs stacking above canvas. */
+        #chart-container #chartWrapper .ohlc-info,
+        #panels-container .panel-chart-container .ohlc-info {
+            position: absolute;
+            top: 8px;
+            left: 10px;
+            z-index: 25;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            font-size: 11px;
+            font-family: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            color: #d1d4dc;
+            pointer-events: none;
+            box-sizing: border-box;
+            /* max-width set per-frame in chart.js (_syncOhlcLegendMaxWidth) so legend stays left of price axis */
+            max-width: min(560px, calc(100% - 96px));
+        }
+        #chart-container #chartWrapper .ohlc-header,
+        #panels-container .ohlc-header {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
+        }
+        #chart-container #chartWrapper .ohlc-symbol-block,
+        #panels-container .ohlc-symbol-block {
+            flex: 0 0 auto;
+        }
+        #chart-container #chartWrapper .ohlc-stats,
+        #panels-container .ohlc-stats {
+            position: relative;
+            display: flex;
+            align-items: center;
+            flex: 0 1 auto;
+            min-width: 0;
+            max-width: 100%;
+            flex-wrap: nowrap;
+            gap: 0;
+            box-sizing: border-box;
+        }
+        #chart-container #chartWrapper .ohlc-stats-flow,
+        #panels-container .ohlc-stats-flow {
+            display: flex;
+            align-items: center;
+            flex-wrap: nowrap;
+            gap: 6px;
+            flex: 0 1 auto;
+            min-width: 0;
+            overflow: hidden;
+            box-sizing: border-box;
+        }
+        #chart-container #chartWrapper .ohlc-item,
+        #panels-container .ohlc-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+        }
+        #chart-container #chartWrapper .ohlc-item-close-change,
+        #panels-container .ohlc-item-close-change {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            flex: 0 1 auto;
+            min-width: 0;
+            overflow: hidden;
+            box-sizing: border-box;
+        }
+        #chart-container #chartWrapper .ohlc-item-close-change .ohlc-change,
+        #panels-container .ohlc-item-close-change .ohlc-change {
+            margin-left: 0;
+            width: 14ch;
+            min-width: 14ch;
+            flex: 0 0 14ch;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            text-align: left;
+            box-sizing: border-box;
+        }
+
+        /* Legend collapse control below studies; expanded chevron ^ , collapsed v */
+        #chart-container #chartWrapper .ohlc-legend-footer,
+        #panels-container .ohlc-legend-footer {
+            display: flex;
+            align-items: center;
+            justify-content: flex-start;
+            margin-top: 3px;
+            padding: 0;
+            pointer-events: auto;
+        }
+        #chart-container #chartWrapper .ohlc-legend-chevron,
+        #panels-container .ohlc-legend-chevron {
+            appearance: none;
+            -webkit-appearance: none;
+            border: none;
+            margin: 0;
+            padding: 2px 4px;
+            background: transparent;
+            color: #787b86;
+            cursor:default;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 3px;
+            line-height: 0;
+            flex-shrink: 0;
+            pointer-events: auto;
+            opacity: 0.88;
+            transition: color 0.12s, background 0.12s, opacity 0.12s;
+        }
+        #chart-container #chartWrapper .ohlc-legend-chevron:hover,
+        #panels-container .ohlc-legend-chevron:hover {
+            background: rgba(255, 255, 255, 0.06);
+            color: #b2b5be;
+            opacity: 1;
+        }
+        #chart-container #chartWrapper .ohlc-legend-chevron svg,
+        #panels-container .ohlc-legend-chevron svg {
+            width: 13px;
+            height: 13px;
+            transition: transform 0.15s ease;
+            flex-shrink: 0;
+        }
+        #chart-container #chartWrapper .ohlc-info:not(.collapsed) .ohlc-legend-chevron svg,
+        #panels-container .ohlc-info:not(.collapsed) .ohlc-legend-chevron svg {
+            transform: rotate(180deg);
+        }
+        #chart-container #chartWrapper .ohlc-info.collapsed .ohlc-legend-chevron svg,
+        #panels-container .ohlc-info.collapsed .ohlc-legend-chevron svg {
+            transform: rotate(0deg);
+        }
+        #chart-container #chartWrapper .ohlc-info.collapsed .ohlc-body,
+        #panels-container .ohlc-info.collapsed .ohlc-body {
+            display: none !important;
+        }
+        /* Empty-state hint: keep legend chevron visible until first indicator is added */
+        #chart-container #chartWrapper .ohlc-info.ohlc-legend-empty .ohlc-legend-footer,
+        #panels-container .ohlc-info.ohlc-legend-empty .ohlc-legend-footer {
+            display: flex;
+        }
+        #chart-container #chartWrapper .ohlc-info.ohlc-legend-empty .ohlc-legend-chevron,
+        #panels-container .ohlc-info.ohlc-legend-empty .ohlc-legend-chevron {
+            color: rgba(255, 255, 255, 0.78);
+            opacity: 1;
+        }
+
+        /* Bottom-left chart watermark (Talaria-Log lockup) */
+        #chart-container .chart-brand.chart-brand--multi {
+            z-index: 5000;
+            pointer-events: auto;
+        }
+        .brand-lockup {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 0;
+            pointer-events: auto;
+            text-decoration: none;
+            opacity: 0.95;
+            transition: opacity 0.2s ease;
+            filter: none;
+            cursor: default;
+        }
+        .brand-lockup:hover {
+            opacity: 1;
+            filter: none;
+        }
+        .brand-lockup img {
+            width: auto;
+            display: block;
+            opacity: 1;
+            filter: brightness(1.85) saturate(0);
+        }
+        .brand-lockup .logo-top {
+            width: auto;
+            flex-shrink: 0;
+        }
+        .chart-brand .logo-top {
+            height: 38px;
+        }
+        .brand-lockup .logo-bottom {
+            height: auto;
+            width: auto;
+            display: block;
+            max-width: 0;
+            overflow: hidden;
+            opacity: 0;
+            margin: 0;
+            margin-left: 0;
+            padding: 0;
+            align-self: center;
+            white-space: nowrap;
+            font-family: 'Zain', 'Roboto', 'Trebuchet MS', 'Segoe UI', sans-serif;
+            font-size: 22px;
+            font-weight: 900;
+            letter-spacing: -0.02em;
+            line-height: 1;
+            transition: max-width 0.38s cubic-bezier(0.25, 0.8, 0.25, 1), opacity 0.32s ease, margin-left 0.38s ease, transform 0.38s cubic-bezier(0.25, 0.8, 0.25, 1);
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            text-rendering: geometricPrecision;
+        }
+        .chart-brand.brand-lockup .logo-bottom {
+            max-width: 0 !important;
+            opacity: 0 !important;
+            overflow: hidden !important;
+            transform: translateX(-28px);
+        }
+        .chart-brand.brand-lockup:hover .logo-bottom {
+            max-width: 300px !important;
+            opacity: 1 !important;
+            margin-left: 0;
+            transform: translateX(0);
+            overflow: visible !important;
+        }
+        .chart-brand.brand-lockup .logo-bottom.logo-dark,
+        .chart-brand.brand-lockup .logo-bottom.logo-light {
+            font-weight: 900 !important;
+        }
+        .chart-brand.brand-lockup img.logo-dark {
+            filter: brightness(1.85) saturate(0);
+        }
+        .chart-brand.brand-lockup img.logo-light {
+            filter: brightness(1) saturate(0);
+        }
+        .chart-brand.brand-lockup:hover .logo-bottom.logo-dark {
+            filter: none;
+        }
+        .chart-brand.brand-lockup:hover .logo-bottom.logo-light {
+            filter: none;
+        }
+        .chart-brand.brand-lockup:hover img.logo-dark {
+            filter: brightness(1.85) saturate(0);
+        }
+        .chart-brand.brand-lockup:hover img.logo-light {
+            filter: brightness(1) saturate(0);
+        }
+        .brand-lockup .logo-bottom.logo-dark {
+            color: #ffffff;
+            text-shadow: none;
+        }
+        .brand-lockup .logo-bottom.logo-light {
+            color: #000000;
+            text-shadow: none;
+        }
+        .chart-brand.brand-lockup {
+            position: absolute;
+            left: 10px;
+            bottom: 36px;
+            z-index: 2;
+            cursor: default;
+            overflow: visible;
+            pointer-events: auto;
+        }
+        .brand-lockup .logo-dark {
+            display: block;
+        }
+        .brand-lockup .logo-light {
+            display: none;
+        }
+        body.light-theme .brand-lockup .logo-dark,
+        body.light-mode .brand-lockup .logo-dark {
+            display: none;
+        }
+        body.light-theme .brand-lockup .logo-light,
+        body.light-mode .brand-lockup .logo-light {
+            display: block;
+        }
+        body.light-mode .brand-lockup img {
+            filter: none;
+        }
+        body.light-mode .chart-brand.brand-lockup img.logo-light {
+            filter: brightness(1) saturate(0);
+        }
+
+        /* chart.js loads FlagCDN `w80` PNGs into #ohlcSymbolDot / #ohlcSymbolDot1 … */
+        #chart-container #chartWrapper .ohlc-symbol-dot,
+        #panels-container .ohlc-symbol-dot {
+            width: 18px;
+            height: 18px;
+            border-radius: 6px;
+            background: rgba(255, 198, 0, 0.18);
+            border: 1px solid rgba(255, 198, 0, 0.45);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            vertical-align: middle;
+            box-sizing: border-box;
+        }
+        #chart-container #chartWrapper .ohlc-symbol-dot.ohlc-dot-flags,
+        #panels-container .ohlc-symbol-dot.ohlc-dot-flags {
+            width: 29px;
+            height: 16px;
+            border-radius: 0;
+            background: none;
+            border: none;
+            position: relative;
+            overflow: visible;
+        }
+        #chart-container #chartWrapper .ohlc-dot-flag,
+        #panels-container .ohlc-dot-flag {
+            position: absolute;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            object-fit: cover;
+            box-sizing: border-box;
+            pointer-events: none;
+        }
+        #chart-container #chartWrapper .ohlc-dot-flag-base,
+        #panels-container .ohlc-dot-flag-base {
+            left: 0;
+            top: 0;
+            z-index: 2;
+        }
+        #chart-container #chartWrapper .ohlc-dot-flag-quote,
+        #panels-container .ohlc-dot-flag-quote {
+            left: 11px;
+            top: 0;
+            z-index: 1;
+        }
+
+        /* Replay rollback: fixed 32px column after OHLC flow — icon does not slide when %/change text grows (chart.js sets #ohlc-info width). */
+        #chart-container #chartWrapper .ohlc-nav-badge-slot,
+        #panels-container .ohlc-nav-badge-slot {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            overflow: visible;
+            box-sizing: border-box;
+        }
+        #chart-container #chartWrapper .ohlc-nav-badge-slot .nav-integrity-badge,
+        #panels-container .ohlc-nav-badge-slot .nav-integrity-badge {
+            position: relative !important;
+            right: auto !important;
+            top: auto !important;
+            transform: none !important;
+            display: inline-flex !important;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            margin-left: 0 !important;
+            cursor: default;
+            pointer-events: auto;
+            z-index: 2;
+        }
+        #chart-container #chartWrapper .nav-badge-icon,
+        #panels-container .nav-badge-icon {
+            position: relative;
+            width: 30px;
+            height: 30px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+            box-sizing: border-box;
+            border-radius: 50%;
+            border: 1.5px solid currentColor;
+            background: rgba(0, 0, 0, 0.15);
+        }
+        #chart-container #chartWrapper .nav-badge-go-back,
+        #panels-container .nav-badge-go-back {
+            width: 17px;
+            height: 17px;
+            flex-shrink: 0;
+            display: block;
+        }
+        #chart-container #chartWrapper .nav-integrity-badge.enabled .nav-badge-icon,
+        #panels-container .nav-integrity-badge.enabled .nav-badge-icon {
+            color: #f87171;
+        }
+        #chart-container #chartWrapper .nav-integrity-badge.disabled .nav-badge-icon,
+        #panels-container .nav-integrity-badge.disabled .nav-badge-icon {
+            color: #4ade80;
+        }
+        /* Replay rollback hover — shell matches path hint / bottom toasts (Exo 2, #0F1119, left stripe). Bottom aligned via JS (__TalariaToastStack.anchorBottomPx) when present. */
+        #chart-container #chartWrapper .nav-badge-tooltip,
+        #panels-container .nav-badge-tooltip {
+            position: fixed;
+            left: 50%;
+            bottom: 100px;
+            top: auto;
+            transform: translateX(-50%);
+            margin: 0;
+            padding: 5px 11px 5px 14px;
+            overflow: visible;
+            background: #0f1119;
+            color: rgba(255, 255, 255, 0.92);
+            border: 1px solid rgba(140, 160, 255, 0.12);
+            border-radius: 0;
+            font-size: 11px;
+            line-height: 1.35;
+            font-weight: 600;
+            font-family: "Exo 2", sans-serif;
+            white-space: normal;
+            max-width: min(92vw, 360px);
+            text-align: center;
+            box-sizing: border-box;
+            z-index: 100065;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+            opacity: 0;
+            visibility: hidden;
+            pointer-events: none;
+            transition: opacity 0.12s, visibility 0.12s;
+        }
+        body.light-mode #chart-container #chartWrapper .nav-badge-tooltip,
+        body.light-mode #panels-container .nav-badge-tooltip {
+            background: #e8ebf6;
+            color: rgba(0, 0, 0, 0.92);
+            border-color: rgba(0, 5, 40, 0.26);
+        }
+        #chart-container #chartWrapper .nav-badge-tooltip::after,
+        #panels-container .nav-badge-tooltip::after {
+            display: none;
+        }
+        #chart-container #chartWrapper .nav-badge-tooltip::before,
+        #panels-container .nav-badge-tooltip::before {
+            display: block;
+            content: "";
+            position: absolute;
+            left: 0;
+            top: 0;
+            bottom: 0;
+            width: 3px;
+            pointer-events: none;
+            background: linear-gradient(180deg, transparent, #4a6aff, transparent);
+        }
+        body.light-mode #chart-container #chartWrapper .nav-badge-tooltip::before,
+        body.light-mode #panels-container .nav-badge-tooltip::before {
+            background: linear-gradient(180deg, transparent, #2f55e8, transparent);
+        }
+        #chart-container #chartWrapper .nav-integrity-badge:hover .nav-badge-tooltip,
+        #chart-container #chartWrapper .nav-integrity-badge.show-tooltip .nav-badge-tooltip,
+        #panels-container .nav-integrity-badge:hover .nav-badge-tooltip,
+        #panels-container .nav-integrity-badge.show-tooltip .nav-badge-tooltip {
+            opacity: 1;
+            visibility: visible;
+        }
+        #chart-container #chartWrapper .nav-badge-tooltip strong,
+        #panels-container .nav-badge-tooltip strong {
+            display: inline;
+            color: inherit;
+            font-weight: 600;
+            letter-spacing: 0.01em;
+        }
+
+        /* Rollback cut hover label — pinned on __TalariaToastStack (same shell as bottom toasts). */
+        .replay-cut-line-label,
+        #replayCutLineLabel.replay-cut-line-label {
+            position: fixed;
+            left: 50%;
+            right: auto;
+            top: auto;
+            transform: translateX(-50%);
+            margin: 0;
+            padding: 5px 11px 5px 14px;
+            overflow: visible;
+            background: #0f1119;
+            color: rgba(255, 255, 255, 0.92);
+            border: 1px solid rgba(140, 160, 255, 0.12);
+            border-radius: 0;
+            font-size: 11px;
+            line-height: 1.35;
+            font-weight: 600;
+            font-family: "Exo 2", sans-serif;
+            white-space: nowrap;
+            max-width: min(92vw, 380px);
+            text-align: center;
+            box-sizing: border-box;
+            z-index: 100065;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+            pointer-events: none;
+            transition: opacity 0.12s ease, visibility 0.12s ease;
+        }
+        body.light-mode .replay-cut-line-label,
+        body.light-mode #replayCutLineLabel.replay-cut-line-label {
+            background: #e8ebf6;
+            color: rgba(0, 0, 0, 0.92);
+            border-color: rgba(0, 5, 40, 0.26);
+        }
+        .replay-cut-line-label::before,
+        #replayCutLineLabel.replay-cut-line-label::before {
+            display: block;
+            content: "";
+            position: absolute;
+            left: 0;
+            top: 0;
+            bottom: 0;
+            width: 3px;
+            pointer-events: none;
+            background: linear-gradient(180deg, transparent, #4a6aff, transparent);
+        }
+        body.light-mode .replay-cut-line-label::before,
+        body.light-mode #replayCutLineLabel.replay-cut-line-label::before {
+            background: linear-gradient(180deg, transparent, #2f55e8, transparent);
+        }
+
+        /* Hide legacy chart.js floating drawing toolbar — V9 renders its own
+           tlBar/txtBar floating toolbar (TalariaV8bLive.jsx) which is wired
+           via the V9 tool bridge. Keeping the legacy one visible would show
+           two duplicate toolbars on every drawing select. */
+        #drawing-toolbar { display: none !important; }
+
+        /* Replay follow — match left sidebar button style/reaction. */
+        body > button.replay-follow-float-btn[data-talaria-replay-follow="injected"],
+        #chart-container #replayFollow.replay-follow-float-btn,
+        #chart-container button#replayFollow,
+        #chart-container #chartWrapper #replayFollow.replay-follow-float-btn,
+        #panels-container .panel-chart-container .panel-follow-btn {
+            -webkit-appearance: none;
+            appearance: none;
+            font: inherit;
+            outline: none;
+            position: fixed;
+            bottom: 70px;
+            right: 120px;
+            z-index: 2147483646;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            width: 36px;
+            height: 36px;
+            padding: 0;
+            margin: 0;
+            box-sizing: border-box;
+            background: transparent;
+            backdrop-filter: none;
+            -webkit-backdrop-filter: none;
+            border: none;
+            border-radius: 0;
+            color: #787b86;
+            cursor:default;
+            box-shadow: none;
+            transition: background 0.12s ease, color 0.12s ease;
+            animation: none;
+            pointer-events: auto;
+            overflow: visible;
+        }
+        body > button.replay-follow-float-btn[data-talaria-replay-follow="injected"].replay-follow--attention,
+        #chart-container #replayFollow.replay-follow--attention,
+        #chart-container #chartWrapper #replayFollow.replay-follow--attention,
+        #panels-container .panel-chart-container .panel-follow-btn.replay-follow--attention {
+            animation: none;
+            color: #8ea5ff;
+            background: transparent;
+            box-shadow: none;
+        }
+        body > button.replay-follow-float-btn[data-talaria-replay-follow="injected"].replay-follow--attention::after,
+        #chart-container #replayFollow.replay-follow--attention::after,
+        #chart-container #chartWrapper #replayFollow.replay-follow--attention::after,
+        #panels-container .panel-chart-container .panel-follow-btn.replay-follow--attention::after {
+            content: none;
+        }
+        body > button.replay-follow-float-btn[data-talaria-replay-follow="injected"] svg,
+        #chart-container #replayFollow svg,
+        #chart-container #chartWrapper #replayFollow svg,
+        #panels-container .panel-chart-container .panel-follow-btn svg {
+            width: 36px;
+            height: 36px;
+            display: block;
+            flex-shrink: 0;
+        }
+        body > button.replay-follow-float-btn[data-talaria-replay-follow="injected"],
+        #chart-container #replayFollow,
+        #chart-container #chartWrapper #replayFollow,
+        #panels-container .panel-chart-container .panel-follow-btn {
+            opacity: 0.5;
+            transition: opacity 0.12s ease, transform 0.12s ease;
+        }
+        body > button.replay-follow-float-btn[data-talaria-replay-follow="injected"]:hover,
+        #chart-container #replayFollow:hover,
+        #chart-container #chartWrapper #replayFollow:hover,
+        #panels-container .panel-chart-container .panel-follow-btn:hover {
+            background: transparent;
+            color: #d1d4dc;
+            opacity: 0.85;
+            transform: scale(1.08);
+        }
+
+        /* Backtesting / replay loading overlay (same role as chart/legacy-index.html) */
+        #backtestingLoader {
+            position: fixed; inset: 0; z-index: 100000;
+            display: none; align-items: center; justify-content: center;
+            background: #07080e;
+            font-family: 'Exo 2', sans-serif;
+            overflow: hidden;
+        }
+        #backtestingLoader.active, html.bt-preload #backtestingLoader { display: flex; }
+        html.bt-preload #root { visibility: hidden; }
+        #backtestingLoader::before {
+            content: ""; position: absolute; inset: 0;
+            background-image:
+                radial-gradient(circle at 12% 18%, rgba(110,153,255,0.95) 0 1px, transparent 2px),
+                radial-gradient(circle at 24% 11%, rgba(255,255,255,0.85) 0 1px, transparent 2px),
+                radial-gradient(circle at 36% 28%, rgba(74,106,255,0.8) 0 1px, transparent 2px),
+                radial-gradient(circle at 48% 8%, rgba(110,153,255,0.95) 0 1px, transparent 2px),
+                radial-gradient(circle at 62% 22%, rgba(255,255,255,0.85) 0 1px, transparent 2px),
+                radial-gradient(circle at 78% 14%, rgba(74,106,255,0.8) 0 1px, transparent 2px);
+            opacity: 0.75; animation: tlrLoaderStars 6s ease-in-out infinite; pointer-events: none;
+        }
+        .loader-content { position: relative; z-index: 1; text-align: center; width: min(760px, calc(100vw - 48px)); color: rgba(255,255,255,0.92); display: flex; flex-direction: column; align-items: center; }
+        .loader-brand-wrap { position: relative; margin-bottom: 10px; }
+        .loader-brand { width: 440px; max-width: min(440px, calc(100vw - 120px)); height: auto; object-fit: contain; display: block; filter: brightness(1.05); animation: tlrLoadPulse 8s ease-in-out infinite; }
+        .loader-title { font-size: 28px; font-weight: 800; letter-spacing: 0.24em; margin: 0 0 12px; color: rgba(255,255,255,0.92); text-transform: none; }
+        .loader-subtitle { margin-top: 36px; margin-bottom: 10px; font-size: 12px; font-weight: 600; color: rgba(255,255,255,0.28); letter-spacing: 0.14em; text-transform: uppercase; min-height: 18px; }
+        .loader-progress-container { width: min(540px, calc(100vw - 80px)); height: 6px; background: rgba(255,255,255,0.07); border-radius: 3px; overflow: hidden; position: relative; }
+        .loader-progress-bar { height: 100%; z-index: 1; position: relative;
+            background: linear-gradient(90deg, #2643f7 0%, #4a6aff 55%, #6a8aff 100%);
+            border-radius: 2px; width: 0%; transition: width 0.55s cubic-bezier(0.33, 1, 0.68, 1); box-shadow: 0 0 8px rgba(74,106,255,0.7); }
+        .loader-progress-shimmer { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; border-radius: inherit; }
+        .loader-progress-shimmer::before { content: ''; position: absolute; top: 0; left: 0; bottom: 0; width: 42%;
+            background: linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.35) 50%, transparent 100%);
+            animation: loaderShimmerSweep 3.6s linear infinite; will-change: transform; }
+        .loader-progress-shimmer::after { content: ''; position: absolute; top: 0; left: 0; bottom: 0; width: 28%;
+            background: linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.14) 50%, transparent 100%);
+            animation: loaderShimmerSweep 5.8s linear infinite; animation-delay: -1.4s; will-change: transform; }
+        .loader-quote { margin-top: 36px; max-width: 520px; padding: 0 24px; font-size: 14px; font-style: italic; line-height: 1.65; color: rgba(255,255,255,0.42); min-height: 46px; }
+        .loader-quote-cursor { animation: tlrTypeCursor 0.7s ease-in-out infinite; }
+        @keyframes tlrTypeCursor { 0%, 100% { opacity: 0.15; } 50% { opacity: 1; } }
+        .loader-site { position: absolute; bottom: 24px; font-size: 12px; font-weight: 600; color: rgba(255,255,255,0.22); letter-spacing: 0.12em; }
+        @keyframes loaderShimmerSweep { 0% { transform: translate3d(-100%, 0, 0); } 100% { transform: translate3d(400%, 0, 0); } }
+        @keyframes tlrLoaderStars { 0%,100% { opacity: 0.58; } 50% { opacity: 0.9; } }
+        @keyframes tlrLoadPulse { 0%,100% { transform: scale(0.985); filter: brightness(1); } 50% { transform: scale(1.02); filter: brightness(1.08); } }
+
+        /* Instrument list (chart symbol switcher + compare modal) — same tokens as chart.js dropdown */
+        .symbol-switcher-dropdown {
+            display: none;
+            flex-direction: column;
+            position: fixed;
+            background: var(--sp-ui-surface-bg, #111a35);
+            border: 1px solid var(--sp-ui-border, rgba(98, 116, 160, 0.35));
+            border-radius: 6px;
+            min-width: 280px;
+            max-height: 420px;
+            overflow: hidden;
+            z-index: 100000;
+            box-shadow: none;
+            font-family: inherit;
+        }
+        .symbol-switcher-dropdown.open { display: flex; }
+        .ssd-search-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 12px;
+            border-bottom: 1px solid rgba(98, 116, 160, 0.18);
+            background: var(--sp-ui-chrome-bg, #0d142b);
+            flex-shrink: 0;
+        }
+        .ssd-search-icon {
+            width: 14px;
+            height: 14px;
+            color: #6b7280;
+            flex-shrink: 0;
+        }
+        .ssd-search-input {
+            flex: 1;
+            width: 100%;
+            min-width: 0;
+            background: none;
+            border: none;
+            outline: none;
+            color: #d1d5db;
+            font-size: 13px;
+            font-family: inherit;
+            padding: 0;
+            caret-color: var(--sp-accent, #2962ff);
+            direction: ltr;
+            unicode-bidi: embed;
+            text-align: left;
+            box-sizing: border-box;
+        }
+        .ssd-search-input::placeholder { color: #3d4b63; }
+        .ssd-header {
+            padding: 8px 12px 4px;
+            font-size: 10px;
+            font-weight: 600;
+            color: #3d4b63;
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            flex-shrink: 0;
+        }
+        .ssd-list {
+            overflow-y: auto;
+            flex: 1;
+            min-height: 0;
+            padding: 4px 0;
+        }
+        .ssd-list::-webkit-scrollbar { width: 4px; }
+        .ssd-list::-webkit-scrollbar-track { background: transparent; }
+        .ssd-list::-webkit-scrollbar-thumb {
+            background: rgba(98, 116, 160, 0.25);
+            border-radius: 2px;
+        }
+        .ssd-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 7px 12px;
+            transition: background 0.12s;
+            color: #d1d5db;
+            font-size: 13px;
+            min-height: 42px;
+            cursor: default;
+        }
+        .ssd-item:hover { background: rgba(41, 98, 255, 0.08); }
+        .ssd-item.active { background: rgba(41, 98, 255, 0.13); }
+        .ssd-item-icon {
+            width: 30px;
+            height: 30px;
+            border-radius: 6px;
+            background: rgba(98, 116, 160, 0.12);
+            border: 1px solid rgba(98, 116, 160, 0.2);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 10px;
+            font-weight: 700;
+            color: #a0aec0;
+            flex-shrink: 0;
+            text-transform: uppercase;
+            letter-spacing: -0.5px;
+        }
+        .ssd-item.active .ssd-item-icon {
+            background: rgba(41, 98, 255, 0.2);
+            border-color: rgba(41, 98, 255, 0.4);
+            color: #6395f9;
+        }
+        .ssd-pair-flags {
+            position: relative;
+            width: 38px;
+            height: 28px;
+            flex-shrink: 0;
+        }
+        .ssd-flag {
+            position: absolute;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            object-fit: cover;
+            border: 2px solid rgba(255,255,255,0.35);
+            background: #2a2e39;
+            box-shadow: 0 1.5px 4px rgba(0,0,0,0.5), 0 0 0 0.5px rgba(255,255,255,0.15) inset;
+            transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+        }
+        .ssd-flag-base { left: 0; top: 2px; z-index: 2; }
+        .ssd-flag-quote { left: 14px; top: 2px; z-index: 1; }
+        .ssd-item:hover .ssd-flag {
+            border-color: rgba(255,255,255,0.5);
+            transform: scale(1.08);
+            box-shadow: 0 2px 7px rgba(0,0,0,0.55), 0 0 0 0.5px rgba(255,255,255,0.22) inset;
+        }
+        .ssd-item.active .ssd-flag { border-color: rgba(255,255,255,0.55); }
+        .ssd-item-body { flex: 1; min-width: 0; }
+        .ssd-item-name {
+            font-size: 13px;
+            font-weight: 600;
+            color: #d1d5db;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .ssd-item.active .ssd-item-name { color: #ffffff; }
+        .ssd-item-sub {
+            font-size: 11px;
+            color: #4b5874;
+            margin-top: 1px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .ssd-item-check {
+            width: 13px;
+            height: 13px;
+            color: var(--sp-accent, #2962ff);
+            flex-shrink: 0;
+            opacity: 0;
+        }
+        .ssd-item.active .ssd-item-check { opacity: 1; }
+        .ssd-empty {
+            padding: 24px 16px;
+            text-align: center;
+            color: #3d4b63;
+            font-size: 12px;
+        }
+        .ssd-highlight {
+            color: var(--sp-accent, #2962ff);
+            font-weight: 700;
+            background: rgba(41, 98, 255, 0.12);
+            border-radius: 2px;
+            padding: 0 1px;
+        }
+        body.light-mode .symbol-switcher-dropdown {
+            background: var(--tv-panel-bg, #ffffff);
+            border-color: var(--sp-ui-border, #d7dde8);
+            box-shadow: none;
+        }
+        body.light-mode .ssd-search-wrapper {
+            background: var(--sp-ui-chrome-bg, #ffffff);
+            border-bottom-color: var(--sp-ui-border, #d7dde8);
+        }
+        body.light-mode .ssd-search-icon { color: #64748b; }
+        body.light-mode .ssd-search-input { color: var(--sp-text, #000000); }
+        body.light-mode .ssd-search-input::placeholder { color: #94a3b8; }
+        body.light-mode .ssd-header { color: #64748b; }
+        body.light-mode .ssd-list::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.35); }
+        body.light-mode .ssd-item { color: #000000; }
+        body.light-mode .ssd-item:hover { background: rgba(41, 98, 255, 0.08); }
+        body.light-mode .ssd-item.active { background: rgba(41, 98, 255, 0.14); }
+        body.light-mode .ssd-item-icon {
+            background: rgba(15, 23, 42, 0.04);
+            border-color: rgba(15, 23, 42, 0.12);
+            color: #64748b;
+        }
+        body.light-mode .ssd-item-name { color: var(--sp-text, #000000); }
+        body.light-mode .ssd-item.active .ssd-item-name { color: var(--sp-text-active, #000000); }
+        body.light-mode .ssd-item-sub { color: #64748b; }
+        body.light-mode .ssd-flag,
+        body.light-theme .ssd-flag {
+            border: 2px solid rgba(15,23,42,0.25) !important;
+            background: #e2e8f0;
+            box-shadow: 0 1.5px 5px rgba(15,23,42,0.35), 0 0.5px 2px rgba(15,23,42,0.2), 0 0 0 0.5px rgba(0,0,0,0.06) inset !important;
+        }
+        body.light-mode .ssd-item:hover .ssd-flag,
+        body.light-theme .ssd-item:hover .ssd-flag {
+            border-color: rgba(15,23,42,0.35) !important;
+            box-shadow: 0 3px 8px rgba(15,23,42,0.4), 0 1px 3px rgba(15,23,42,0.22), 0 0 0 0.5px rgba(0,0,0,0.1) inset !important;
+        }
+        body.light-mode .ssd-item.active .ssd-flag,
+        body.light-theme .ssd-item.active .ssd-flag {
+            border-color: rgba(15,23,42,0.4) !important;
+        }
+
+        /* Compare-on-chart (+) + modal — chart.js CompareOverlay; shell matches indicator-style overlay + instrument list */
+        .add-symbol-btn {
+            width: 22px; height: 22px; margin-left: 2px;
+            display: inline-flex !important; align-items: center; justify-content: center;
+            flex-shrink: 0;
+            background: rgba(74, 106, 255, 0.12);
+            border: 1px solid rgba(122, 140, 255, 0.85);
+            border-radius: 50%;
+            color: #a8b8ff;
+            cursor: default;
+            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        .add-symbol-btn:hover {
+            background: rgba(74, 106, 255, 0.28);
+            border-color: #8ea5ff;
+            color: #e8ecff;
+        }
+        .add-symbol-btn svg { width: 12px; height: 12px; pointer-events: none; display: block; }
+        .add-symbol-btn--inline {
+            width: 20px;
+            height: 20px;
+            margin-left: 0;
+            flex-shrink: 0;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.12s ease;
+        }
+        .symbol-market-row:hover .add-symbol-btn--inline {
+            opacity: 0.55;
+            pointer-events: auto;
+        }
+        .add-symbol-btn--inline:hover {
+            opacity: 1;
+        }
+        .compare-modal-overlay {
+            position: fixed; inset: 0; z-index: 100050;
+            display: none; align-items: center; justify-content: center;
+            background: rgba(0, 0, 0, 0.55);
+            backdrop-filter: blur(4px);
+        }
+        .compare-modal-overlay.open { display: flex; }
+        .compare-modal {
+            width: 520px;
+            max-width: 95vw;
+            max-height: 85vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            border-radius: 12px;
+            background: #0d0f18;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+        }
+        .compare-modal-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 14px 18px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            flex-shrink: 0;
+            background: #0d0f18;
+        }
+        .compare-modal-header h3 {
+            margin: 0;
+            font-size: 15px;
+            font-weight: 600;
+            color: #e8eaef;
+        }
+        .compare-modal-close {
+            background: transparent;
+            border: none;
+            color: #9ca3af;
+            cursor: default;
+            padding: 6px;
+            border-radius: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .compare-modal-close:hover {
+            color: #f3f4f6;
+            background: rgba(255, 255, 255, 0.06);
+        }
+        .compare-modal-close svg { width: 16px; height: 16px; }
+        #compareModalOverlay .compare-modal-body {
+            padding: 0;
+            overflow: hidden;
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            background: var(--sp-ui-surface-bg, #111a35);
+        }
+        #compareModalOverlay .compare-modal-body > .ssd-list { flex: 1; }
+        .ssd-item.compare-ssd-item.added { background: rgba(41, 98, 255, 0.13); }
+        .compare-symbol-actions {
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-left: 4px;
+        }
+        .compare-action-btn {
+            padding: 5px 10px;
+            border: 1px solid rgba(41, 98, 255, 0.45);
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 600;
+            background: rgba(41, 98, 255, 0.12);
+            color: #7aa2ff;
+            cursor: default;
+            white-space: nowrap;
+            transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+        }
+        .compare-action-btn:hover {
+            background: rgba(41, 98, 255, 0.22);
+            border-color: rgba(90, 130, 255, 0.65);
+            color: #bcd0ff;
+        }
+        .compare-added-pills {
+            display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 18px;
+            background: rgba(0, 0, 0, 0.2); border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        }
+        .overlay-settings-popup {
+            display: none; position: fixed; inset: 0; z-index: 10001;
+            align-items: center; justify-content: center;
+            background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(4px);
+        }
+        .overlay-settings-popup.open { display: flex; }
+        .overlay-settings-content {
+            width: 340px; max-width: 94vw; max-height: 80vh; overflow: hidden;
+            border-radius: 10px; background: #0d0f18;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            display: flex; flex-direction: column;
+            box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+        }
+        .overlay-settings-header {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 14px 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .overlay-settings-title { font-size: 15px; font-weight: 600; color: #e8eaef; }
+        .overlay-settings-close {
+            background: transparent; border: none; color: #9ca3af; cursor: default;
+            padding: 6px; border-radius: 6px; display: flex;
+        }
+        .overlay-settings-close:hover { color: #f3f4f6; background: rgba(255, 255, 255, 0.06); }
+        .overlay-settings-tabs { display: none; }
+        .overlay-settings-body { padding: 12px 18px; overflow-y: auto; color: #d1d5db; font-size: 13px; }
+        .overlay-setting-row {
+            display: flex; align-items: center; justify-content: space-between;
+            gap: 12px; margin: 8px 0; flex-wrap: wrap;
+        }
+        .overlay-setting-divider { height: 1px; background: rgba(255, 255, 255, 0.08); margin: 10px 0; }
+        .overlay-settings-footer {
+            display: flex; justify-content: flex-end; gap: 10px;
+            padding: 12px 18px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .overlay-btn-cancel, .overlay-btn-ok {
+            padding: 8px 14px; border-radius: 6px; font-size: 12px; font-weight: 600;
+            cursor: default; border: none;
+        }
+        .overlay-btn-cancel { background: rgba(255, 255, 255, 0.08); color: #d1d5db; }
+        .overlay-btn-ok { background: rgba(74, 106, 255, 0.45); color: #fff; }
+        .overlay-select {
+            background: rgba(0, 0, 0, 0.35); color: #e8eaef;
+            border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 6px 8px;
+        }
+        .overlay-color-pair { display: flex; gap: 6px; align-items: center; }
+        .overlay-color-swatch {
+            width: 22px; height: 22px; border-radius: 4px; cursor: default;
+            border: 1px solid rgba(255, 255, 255, 0.15);
+        }
+    </style>
+
+    <!--
+      ─────────────────────────────────────────────────────────────────────
+      AUTH BOOTSTRAP + userStorage SHIM
+      ─────────────────────────────────────────────────────────────────────
+      These two inline scripts mirror chart/index.html exactly. They MUST
+      run synchronously before any deferred module so `window.userStorage`
+      is defined when chart.js, drawing-tools-manager, favorites-manager,
+      keyboard-shortcuts, etc. call `userStorage.getItem(...)` at load time.
+      Without them every module logs "ReferenceError: userStorage is not
+      defined" and fails to initialize.
+    -->
+    <script>
+    // 1. Auth check: confirm user is logged in; store user id in localStorage
+    //    so userStorage's per-user key prefix works. Redirects to /login on 401.
+    (function() {
+        function redirectToLogin() {
+            var next = window.location.pathname + window.location.search;
+            var loginUrl = '/login/?next=' + encodeURIComponent(next);
+            try {
+                if (window.top && window.top !== window.self) {
+                    window.top.location.href = loginUrl;
+                    return;
+                }
+            } catch (e) {}
+            window.location.href = loginUrl;
+        }
+        fetch('/api/auth/me', { credentials: 'include', cache: 'no-store' })
+            .then(function(res) {
+                if (!res.ok) { redirectToLogin(); return null; }
+                return res.json();
+            })
+            .then(function(data) {
+                if (data && data.user && data.user.id) {
+                    window.__talariaUserId = data.user.id;
+                    try { localStorage.setItem('_uid', String(data.user.id)); } catch(e) {}
+                }
+            })
+            .catch(function() { redirectToLogin(); });
+    })();
+    </script>
+    <script>
+    // 2. Per-user localStorage isolation. All user-specific data is prefixed
+    //    with the user ID so different accounts on the same browser stay separate.
+    (function() {
+        var uid = null;
+        try { uid = localStorage.getItem('_uid'); } catch(e) {}
+
+        window.userKey = function(key) {
+            var id = uid || window.__talariaUserId;
+            if (!id) { try { id = localStorage.getItem('_uid'); } catch(e) {} }
+            if (id) { uid = id; return 'u' + id + '_' + key; }
+            return key;
+        };
+
+        window.userStorage = {
+            getItem: function(key) {
+                var scoped = localStorage.getItem(window.userKey(key));
+                if (scoped !== null) return scoped;
+                // Migrate: check legacy un-scoped key
+                var legacy = localStorage.getItem(key);
+                if (legacy !== null && uid) {
+                    try { localStorage.setItem(window.userKey(key), legacy); localStorage.removeItem(key); } catch(e) {}
+                }
+                return legacy;
+            },
+            setItem: function(key, val) { localStorage.setItem(window.userKey(key), val); },
+            removeItem: function(key) { localStorage.removeItem(window.userKey(key)); }
+        };
+    })();
+    </script>
+    <script defer src="/chart/modules/chart-window-limit.js?v=20260723b12"></script>
+
+    <!--
+      D3 must load before chart.js. We use waitForD3 promise to coordinate;
+      chart.js awaits this in its init function.
+    -->
+    <script>
+        window.waitForD3 = new Promise((resolve, reject) => {
+            window.__resolveD3 = resolve;
+            window.__rejectD3  = reject;
+        });
+    </script>
+    <script src="/chart/vendor/d3.min.js?v=20260723b12"
+            onload="window.__resolveD3 && window.__resolveD3();"
+            onerror="window.__rejectD3 && window.__rejectD3(new Error('d3 load failed'));"></script>
+    <script defer src="/chart/vendor/lz-string.min.js?v=20260723b12"></script>
+
+    <!-- ──────────────────────────────────────────────────────────────────
+         All chart scripts are loaded with `defer` so they execute in
+         source order AFTER HTML parsing but BEFORE DOMContentLoaded.
+         This gives chart.js's init handler the right canvas DOM by the
+         time it runs (React's main.jsx is also deferred).
+         ────────────────────────────────────────────────────────────── -->
+
+    <!-- Tier A — preferences-sync MUST run before preferences-init (defines window.preferencesSync). -->
+    <script defer src="/chart/modules/preferences-sync.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/preferences-init.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/market-calculations.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/chart-env.defaults.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/chart-env.generated.js?v=20260723b12"></script>
+
+    <!-- Drawing tool base classes + individual tool registrations.
+         Order matters within this block:
+         - drawing-tools-base.js defines the base Tool class.
+         - Each drawing-tools-*.js registers tools into the global registry.
+         - drawing-tools-ui.js provides shared UI helpers used by tools.
+         - drawing-tools-manager.js orchestrates everything (loaded later). -->
+    <script defer src="/chart/modules/drawing-tools-base.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-lines.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-shapes.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-fibonacci.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-text.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-emoji.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-image.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/emoji-picker.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/emoji-picker-simple.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-advanced-volume.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-advanced.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-extended.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-patterns.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-fib-gann.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-channels.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-tools-ui.js?v=20260723b12"></script>
+
+    <!-- Drawing-tool support (color picker, toolbar UI, undo/redo). -->
+    <script defer src="/chart/modules/color-picker.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/drawing-toolbar.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/undo-redo-manager.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/tool-lifecycle-store.js?v=20260723b12"></script>
+
+    <!-- Drawing-tools manager — orchestrator. Must load AFTER all individual
+         drawing-tools-*.js so the registry is populated before init. -->
+    <script defer src="/chart/modules/drawing-tools-manager.js?v=20260723b12"></script>
+    <!-- Regression smoke gate — ?regression=1 or await ChartRegressionSmoke.run() in console -->
+    <script defer src="/chart/modules/chart-regression-cases.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/chart-regression-smoke.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/favorites-manager.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/keyboard-shortcuts.js?v=20260723b12"></script>
+
+    <script defer src="/chart/modules/timezone-manager.js?v=20260723b12"></script>
+
+    <!-- Host-only module loader: document.write preserves defer source-order;
+         iframe panels (multichart embed) skip these to save memory. Versioned
+         via __TALARIA_CHART_BUILD_ID so cache-busting still works. -->
+    <script>
+    (function () {
+        window.__loadHostOnlyScript = function (path) {
+            if (window.__TALARIA_EMBED_LITE) return;
+            var v = window.__TALARIA_CHART_BUILD_ID
+                ? ('?v=' + window.__TALARIA_CHART_BUILD_ID) : '';
+            document.write('<script defer src="' + path + v + '"><\/' + 'script>');
+        };
+    })();
+    </script>
+
+    <!-- Compare / multi-symbol overlay — must load before chart.js (defines window.CompareOverlay). Host-only. -->
+    <script>window.__loadHostOnlyScript('/chart/modules/compare-overlay.js');</script>
+
+    <!-- Viewport lazy-load + display pipeline (backtest 6M+ rows) — before chart.js -->
+    <script defer src="/chart/modules/viewport-data-manager.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/chart-data-pipeline.js?v=20260723b12"></script>
+
+    <!-- Bottom toast stack (shared showNotification + path hint); must load before chart.js. -->
+    <script defer src="/chart/modules/talaria-toast-stack.js?v=20260723b12"></script>
+    <!-- Chart engine.
+         chart.js exposes window.Chart synchronously and window.initializeChart
+         as a callable. Its DOMContentLoaded handler fires after main.jsx has
+         mounted React (deferred too), so the #chartCanvas element exists.
+         Bump ?v= whenever /chart assets change so browsers/CDNs don’t serve stale JS. -->
+    <script defer src="/chart/chart.js?v=20260723b12"></script>
+    <!-- V9 React theme panel → chart.chartSettings (shared with legacy-index.html). Must load after chart.js. -->
+    <script defer src="/chart/modules/v9-theme-bridge.js?v=20260723b12"></script>
+
+    <!-- Replay system — must load AFTER chart.js (depends on it). -->
+    <script defer src="/chart/modules/replay-system.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/replay-dashboard-sync.js?v=20260723b12"></script>
+
+    <!-- Order: bus + service + #orderPanel (V9 React shell drives hidden DOM) -->
+    <script defer src="/chart/modules/order-event-bus.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/order-service.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/order-manager.js?v=20260723b12"></script>
+    <!-- Screenshot + alert systems are host-only (composite capture runs on the
+         parent; no multichart wiring). Iframe panels skip them. -->
+    <script>window.__loadHostOnlyScript('/chart/modules/screenshot-manager.js');</script>
+    <script>window.__loadHostOnlyScript('/chart/modules/alert-system.js');</script>
+
+    <!-- Indicators: extend Chart.prototype, must load after chart.js. -->
+    <script defer src="/chart/modules/indicator-persist-rehydrate.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/indicator-settings-apply.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/indicator-visibility.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/indicator-lifecycle-store.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/talaria-fvg-indicator.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/talaria-ratio-gap-indicator.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/talaria-weekly-map-indicator.js?v=20260723b12"></script>
+    <script defer src="/chart/modules/talaria-simple-smc-indicator.js?v=20260723b50"></script>
+    <script defer src="/chart/modules/chart-indicators-full.js?v=20260723b12"></script>
+    <!-- Catalog + settings panel (createIndicatorSettingsPanel, INDICATOR_DEFINITIONS). Required for V9 indicator settings — must follow chart-indicators-full.js. -->
+    <script defer src="/chart/modules/indicator-ui.js?v=20260723b12"></script>
+
+    <!-- Multi-panel manager removed — single-chart mode only. -->
+    <!-- Economic calendar: Finnhub via /api + chart time-axis markers (__economicCalendarForChart). -->
+    <script defer src="/chart/modules/economic-news-sidebar.js?v=20260723b12"></script>
+</head>
+<body>
+    <div id="backtestingLoader" aria-live="polite" aria-busy="true">
+        <div class="loader-content">
+            <div class="loader-brand-wrap">
+                <img class="loader-brand" src="/chart/modules/logo-04.png" alt="Talaria" />
+            </div>
+            <div class="loader-title">Talaria-Log</div>
+            <div class="loader-subtitle">Loading chart data...</div>
+            <div class="loader-progress-container">
+                <div class="loader-progress-bar" id="loaderProgress"></div>
+                <div class="loader-progress-shimmer" aria-hidden="true"></div>
+            </div>
+            <div class="loader-quote">"<span id="loaderTypedQuote"></span><span id="loaderQuoteCursor" class="loader-quote-cursor">|</span>"</div>
+        </div>
+        <div class="loader-site">www.talaria-log.com</div>
+    </div>
+    <script>
+      (function initBacktestLoaderTypewriter() {
+        window.__talariaLoaderTypingDone = false;
+        var quote = "It's not whether you're right or wrong, but how much you make when you're right and how much you lose when you're wrong.";
+        var target = document.getElementById("loaderTypedQuote");
+        var cursor = document.getElementById("loaderQuoteCursor");
+        if (!target) {
+          window.__talariaLoaderTypingDone = true;
+          try { window.dispatchEvent(new Event("talariaLoaderTypingDone")); } catch (e) {}
+          return;
+        }
+        var i = 0;
+        var stepMs = 28;
+        var timer = setInterval(function () {
+          i += 1;
+          target.textContent = quote.slice(0, i);
+          if (i >= quote.length) {
+            clearInterval(timer);
+            if (cursor) cursor.style.opacity = "0";
+            window.__talariaLoaderTypingDone = true;
+            try { window.dispatchEvent(new Event("talariaLoaderTypingDone")); } catch (e) {}
+          }
+        }, stepMs);
+      })();
+    </script>
+    <div id="root"></div>
+    <!-- Compare / overlay UI (CompareOverlay in chart.js expects these ids; legacy-index always had them). -->
+    <div id="compareModalOverlay" class="compare-modal-overlay">
+        <div class="compare-modal">
+            <div class="compare-modal-header">
+                <h3>Add symbol to compare</h3>
+                <button type="button" class="compare-modal-close" id="compareModalClose" aria-label="Close">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div class="compare-added-pills" id="compareAddedPills" style="display:none;"></div>
+            <div class="compare-modal-body">
+                <div class="ssd-search-wrapper">
+                    <svg class="ssd-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <path d="M21 21l-4.35-4.35"></path>
+                    </svg>
+                    <input type="text" class="ssd-search-input" id="compareSearchInput" placeholder="Search symbol…" autocomplete="off" spellcheck="false" dir="ltr" />
+                </div>
+                <div class="ssd-header">Available symbols</div>
+                <div class="ssd-list" id="compareSymbolsList"></div>
+            </div>
+        </div>
+    </div>
+    <div class="overlay-legend" id="overlayLegend" style="display:none;"></div>
+    <div id="overlaySettingsPopup" class="overlay-settings-popup">
+        <div class="overlay-settings-content">
+            <div class="overlay-settings-header">
+                <span class="overlay-settings-title" id="overlaySettingsTitle">SYMBOL</span>
+                <button type="button" class="overlay-settings-close" id="overlaySettingsClose" aria-label="Close">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div class="overlay-settings-body">
+                <div class="overlay-setting-row"><label>Style</label>
+                    <select id="overlayStyleSelect" class="overlay-select">
+                        <option value="line">Line</option>
+                        <option value="candles">Candles</option>
+                    </select>
+                </div>
+                <div class="overlay-setting-divider"></div>
+                <div class="overlay-setting-row">
+                    <label><input type="checkbox" id="overlayShowBody" checked /> Body</label>
+                    <div class="overlay-color-pair">
+                        <div class="overlay-color-swatch" id="overlayBodyUp" data-color="#26a69a" style="background:#26a69a" title="Up"></div>
+                        <div class="overlay-color-swatch" id="overlayBodyDown" data-color="#ef5350" style="background:#ef5350" title="Down"></div>
+                    </div>
+                </div>
+                <div class="overlay-setting-row">
+                    <label><input type="checkbox" id="overlayShowBorder" checked /> Borders</label>
+                    <div class="overlay-color-pair">
+                        <div class="overlay-color-swatch" id="overlayBorderUp" data-color="#26a69a" style="background:#26a69a"></div>
+                        <div class="overlay-color-swatch" id="overlayBorderDown" data-color="#ef5350" style="background:#ef5350"></div>
+                    </div>
+                </div>
+                <div class="overlay-setting-row">
+                    <label><input type="checkbox" id="overlayShowWick" checked /> Wick</label>
+                    <div class="overlay-color-pair">
+                        <div class="overlay-color-swatch" id="overlayWickUp" data-color="#26a69a" style="background:#26a69a"></div>
+                        <div class="overlay-color-swatch" id="overlayWickDown" data-color="#ef5350" style="background:#ef5350"></div>
+                    </div>
+                </div>
+                <div class="overlay-setting-divider"></div>
+                <div class="overlay-setting-row"><label><input type="checkbox" id="overlayShowPriceLine" checked /> Price line</label></div>
+            </div>
+            <div class="overlay-settings-footer">
+                <button type="button" class="overlay-btn-cancel" id="overlaySettingsCancel">Cancel</button>
+                <button type="button" class="overlay-btn-ok" id="overlaySettingsOk">OK</button>
+            </div>
+        </div>
+    </div>
+    <div id="newPaneSettingsPopup" class="overlay-settings-popup">
+        <div class="overlay-settings-content">
+            <div class="overlay-settings-header">
+                <span class="overlay-settings-title" id="newPaneSettingsTitle">SYMBOL</span>
+                <button type="button" class="overlay-settings-close" id="newPaneSettingsClose" aria-label="Close">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div class="overlay-settings-tabs"><button type="button" class="overlay-tab active" data-tab="style">Style</button></div>
+            <div class="overlay-settings-body">
+                <div class="overlay-setting-row"><label>Chart style</label>
+                    <select id="newPaneStyleSelect" class="overlay-select">
+                        <option value="candles">Candles</option>
+                        <option value="line">Line</option>
+                        <option value="area">Area</option>
+                        <option value="bars">Bars</option>
+                        <option value="hollow">Hollow candles</option>
+                        <option value="heikin">Heikin Ashi</option>
+                    </select>
+                </div>
+                <div class="overlay-setting-divider"></div>
+                <div class="overlay-setting-row">
+                    <label><input type="checkbox" id="newPaneShowBody" checked /> Body</label>
+                    <div class="overlay-color-pair">
+                        <div class="overlay-color-swatch" id="newPaneBodyUp" data-color="#089981" style="background:#089981"></div>
+                        <div class="overlay-color-swatch" id="newPaneBodyDown" data-color="#f23645" style="background:#f23645"></div>
+                    </div>
+                </div>
+                <div class="overlay-setting-row">
+                    <label><input type="checkbox" id="newPaneShowBorder" checked /> Borders</label>
+                    <div class="overlay-color-pair">
+                        <div class="overlay-color-swatch" id="newPaneBorderUp" data-color="#089981" style="background:#089981"></div>
+                        <div class="overlay-color-swatch" id="newPaneBorderDown" data-color="#f23645" style="background:#f23645"></div>
+                    </div>
+                </div>
+                <div class="overlay-setting-row">
+                    <label><input type="checkbox" id="newPaneShowWick" checked /> Wick</label>
+                    <div class="overlay-color-pair">
+                        <div class="overlay-color-swatch" id="newPaneWickUp" data-color="#089981" style="background:#089981"></div>
+                        <div class="overlay-color-swatch" id="newPaneWickDown" data-color="#f23645" style="background:#f23645"></div>
+                    </div>
+                </div>
+                <input type="checkbox" id="newPaneShowPriceLine" checked hidden />
+            </div>
+            <div class="overlay-settings-footer">
+                <button type="button" class="overlay-btn-cancel" id="newPaneSettingsCancel">Cancel</button>
+                <button type="button" class="overlay-btn-ok" id="newPaneSettingsOk">OK</button>
+            </div>
+        </div>
+    </div>
+    <!-- Off-screen target for economic-news-sidebar.js (list HTML + countdown ticks). V9 News UI is React. -->
+    <div id="v9-economic-calendar-shim" aria-hidden="true" style="position:absolute;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none;">
+        <div id="newsContent" class="unified-panel-content">
+            <div class="news-items" id="newsItems"></div>
+        </div>
+    </div>
+    <!-- Module scripts are deferred too, so this runs AFTER all defers above. -->
+    <script type="module" src="./main.jsx"></script>
+
+    <!-- ──────────────────────────────────────────────────────────────────
+         PANEL MANAGER BOOTSTRAP — REMOVED
+         The multi-panel layout system has been deleted from the codebase.
+         Compatibility shims only: getActiveChart → window.chart, plus a
+         no-op panelDrawingSync stub for the drawing manager.
+         ────────────────────────────────────────────────────────────────── -->
+    <script>
+    if (typeof window.getActiveChart !== 'function') {
+        window.getActiveChart = function() { return window.chart || null; };
+    }
+    window.openCompareSymbolModal = function () {
+        var ch = (typeof window.getActiveChart === 'function') ? window.getActiveChart() : window.chart;
+        if (ch && ch.compareOverlay && typeof ch.compareOverlay.openModal === 'function') {
+            ch.compareOverlay.openModal();
+        } else {
+            var modal = document.getElementById('compareModalOverlay');
+            if (modal) modal.classList.add('open');
+        }
+    };
+    if (!window.panelDrawingSync) {
+        window.panelDrawingSync = {
+            enabled: false,
+            hasSameSymbol: function() { return true; },
+            syncDrawing: function() {},
+            syncAllDrawings: function() {},
+            isSameDrawing: function() { return false; },
+            normalizeDrawingForTarget: function(d) { return d; }
+        };
+    }
+    </script>
+    <script>
+    (function bootstrapScreenshotManager() {
+        if (window.__TALARIA_EMBED_LITE) return; // host-only; not loaded in panels
+        var attempts = 0;
+        var MAX_ATTEMPTS = 200;
+        function tryBoot() {
+            var hasCls = (typeof ScreenshotManager !== 'undefined');
+            var ch = window.chart;
+            if (!hasCls || !ch) {
+                if (++attempts < MAX_ATTEMPTS) return setTimeout(tryBoot, 100);
+                console.warn('[V9 screenshotManager] gave up after', attempts, 'attempts',
+                    { ScreenshotManager: hasCls, chart: !!ch });
+                return;
+            }
+            if (window.screenshotManager) {
+                try {
+                    if (!ch.screenshotManager) ch.screenshotManager = window.screenshotManager;
+                } catch (_) {}
+                return;
+            }
+            try {
+                window.screenshotManager = new ScreenshotManager(ch);
+                ch.screenshotManager = window.screenshotManager;
+                console.log('[V9 screenshotManager] initialized');
+            } catch (err) {
+                console.error('[V9 screenshotManager] failed:', err);
+            }
+        }
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', tryBoot);
+        } else {
+            tryBoot();
+        }
+    })();
+    </script>
+    <script>
+    (function bootstrapAlertSystem() {
+        if (window.__TALARIA_EMBED_LITE) return; // host-only; not loaded in panels
+        var attempts = 0;
+        var MAX_ATTEMPTS = 200;
+        function tryBoot() {
+            var hasCls = (typeof AlertSystem !== 'undefined');
+            var ch = window.chart;
+            if (!hasCls || !ch) {
+                if (++attempts < MAX_ATTEMPTS) return setTimeout(tryBoot, 100);
+                console.warn('[V9 alertSystem] gave up after', attempts, 'attempts',
+                    { AlertSystem: hasCls, chart: !!ch });
+                return;
+            }
+            if (window.alertSystem) {
+                try {
+                    if (!ch.alertSystem) ch.alertSystem = window.alertSystem;
+                } catch (_) {}
+                return;
+            }
+            try {
+                window.alertSystem = new AlertSystem(ch);
+                ch.alertSystem = window.alertSystem;
+                if (!ch.__alertRenderHooked && typeof ch.render === 'function') {
+                    ch.__alertRenderHooked = true;
+                    var originalRender = ch.render.bind(ch);
+                    ch.render = function () {
+                        originalRender();
+                        if (window.alertSystem) window.alertSystem.renderAlertLines();
+                    };
+                }
+                console.log('[V9 alertSystem] initialized');
+            } catch (err) {
+                console.error('[V9 alertSystem] failed:', err);
+            }
+        }
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', tryBoot);
+        } else {
+            tryBoot();
+        }
+    })();
+    </script>
+    <script src="/chart/pwa-install.js?v=20260723b12"></script>
+</body>
+</html>
+
