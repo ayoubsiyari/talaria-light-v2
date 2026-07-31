@@ -6306,6 +6306,10 @@ class ReplaySystem {
             lastRaw.v = tip.v;
         } else if (lastRawT < formTs) {
             // First tick of a new forming raw bar — append tip once.
+            // If tip is more than one coarse step behind, fall back to slice path
+            // so we never runaway-append during seek / desync.
+            const gapMs = formTs - lastRawT;
+            if (gapMs > 24 * 60 * 60 * 1000) return false;
             raw.push(tip);
         } else {
             return false;

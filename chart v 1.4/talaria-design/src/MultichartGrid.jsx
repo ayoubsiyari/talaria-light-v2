@@ -4002,7 +4002,9 @@ export default function MultichartGrid({
             const mgr = managerRef.current;
             if (!mgr || !mgr.charts || !detail) return;
             for (const c of mgr.charts.values()) {
-                if (!c || c.host || !c.frame) continue;
+                // In-proc peers have frame=null; sendCommandNoReply uses directCmdApply.
+                if (!c || c.host) continue;
+                if (!c.frame && !c.inProc && !c.directCmdApply) continue;
                 try {
                     if (typeof mgr.sendCommandNoReply === "function") {
                         mgr.sendCommandNoReply(c.id, "replayFrame", detail);

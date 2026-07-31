@@ -1330,7 +1330,9 @@
             var mgr = global.__multichartManagerRef;
             if (!mgr || !mgr.charts) return;
             for (const c of mgr.charts.values()) {
-                if (!c || c.host || !c.frame) continue;
+                // In-proc peers have frame=null; sendCommandNoReply routes via directCmdApply.
+                if (!c || c.host) continue;
+                if (!c.frame && !c.inProc && !c.directCmdApply) continue;
                 try { mgr.sendCommandNoReply(c.id, 'replayFrame', payload); } catch (_) {}
             }
             // Host-owned coalesced runtime P&L — connected on the production fast

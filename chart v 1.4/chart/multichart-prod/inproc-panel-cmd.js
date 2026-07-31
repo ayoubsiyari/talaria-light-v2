@@ -19,8 +19,17 @@
 
     function applyReplayFrame(ch, args) {
         if (!ch || !args || typeof args !== 'object') return false;
-        const rs = ch.replaySystem;
+        const rs = ensureReplay(ch);
         if (!rs || typeof rs.applyMultichartMirrorFrame !== 'function') return false;
+        // Frames can arrive before replayEnter settles; keep peer mirror active.
+        if (!rs.isActive) {
+            const ts = Number(args.timestamp);
+            if (Number.isFinite(ts) && typeof rs.enterReplayMode === 'function') {
+                try { rs.enterReplayMode(ts); } catch (_) { rs.isActive = true; }
+            } else {
+                rs.isActive = true;
+            }
+        }
         try {
             return !!rs.applyMultichartMirrorFrame(args);
         } catch (_) {
