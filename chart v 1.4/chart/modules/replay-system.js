@@ -8284,6 +8284,12 @@ class ReplaySystem {
                     }
                 }
             }
+            // After TF switch, host forming-candle `t` may not land on an exact
+            // peer bar — seek by playhead timestamp instead of dropping the frame.
+            if (targetIdx < 0 && Number.isFinite(ts)) {
+                const hit = this._findLastRawIndexAtOrBefore(frd, ts);
+                if (hit >= 0) targetIdx = hit;
+            }
             if (targetIdx < 0) return false;
 
             const baseIdx = Math.max(0, targetIdx - 1);
@@ -8370,9 +8376,9 @@ class ReplaySystem {
                 return false;
             }
 
-            // Same-pair embed: never reveal candle-by-candle from a short local
-            // master — paint host A's batch or return false so catch-up fetches
-            // the same playhead window as the host.
+            // Same-pair embed: prefer host batch paint. On miss, fall through to
+            // playhead tip/slice — returning false froze in-proc peers in candle
+            // mode (common at 60x+) after TF changes because window.parent===window.
             if (sharesHostDataset
                 && typeof chart._isMultichartEmbedPanel === 'function'
                 && chart._isMultichartEmbedPanel()
@@ -8385,10 +8391,7 @@ class ReplaySystem {
                 let parentTfStatic = '';
                 let myTfStatic = '';
                 try {
-                    const parent = (typeof window !== 'undefined' && window.parent
-                        && window.parent !== window)
-                        ? window.parent.chart
-                        : null;
+                    const parent = this._mirrorResolveHostChart(chart);
                     parentTfStatic = parent
                         ? String(parent.currentTimeframe || '').toLowerCase().trim()
                         : '';
@@ -8396,16 +8399,16 @@ class ReplaySystem {
                         ? String(chart.currentTimeframe || '').toLowerCase().trim()
                         : '';
                 } catch (_e) { /* ignore */ }
-                if (parentTfStatic && myTfStatic && parentTfStatic !== myTfStatic) {
-                    return false;
+                if (!(parentTfStatic && myTfStatic && parentTfStatic !== myTfStatic)) {
+                    if (typeof chart._syncReplayMasterFromParentIfCovers === 'function'
+                        && chart._syncReplayMasterFromParentIfCovers(ts)
+                        && this._tryMirrorFrameFromParentData(chart, detail, ts, anim, hasAnim)) {
+                        this._applyCanonicalReplayMarkFromDetail(detail);
+                        return true;
+                    }
                 }
-                if (typeof chart._syncReplayMasterFromParentIfCovers === 'function'
-                    && chart._syncReplayMasterFromParentIfCovers(ts)
-                    && this._tryMirrorFrameFromParentData(chart, detail, ts, anim, hasAnim)) {
-                    this._applyCanonicalReplayMarkFromDetail(detail);
-                    return true;
-                }
-                return false;
+                // Fall through — tip/slice path below advances peers when host-share
+                // fast path misses (TF switch settle, candle-mode 60x, in-proc).
             }
 
             this.tickElapsedMs = Number.isFinite(detail.tickElapsedMs)

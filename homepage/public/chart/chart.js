@@ -9472,6 +9472,17 @@ class Chart {
                 && typeof replay._multichartBroadcastReplayFrame === 'function') {
                 try { replay._multichartBroadcastReplayFrame(); } catch (_bcast) { /* ignore */ }
             }
+            // Wake in-proc peers after TF hot-swap (mirror can leave them without
+            // a covering frame until the next play tick — which never comes if paused).
+            try {
+                if (typeof window !== 'undefined' && window.__multichartGrid
+                    && typeof window.__multichartManagerBroadcastReplay === 'function'
+                    && typeof replay._buildMultichartReplayFrameDetail === 'function') {
+                    const detail = replay._buildMultichartReplayFrameDetail();
+                    detail.isPlaying = !!(shouldResumePlay || replay.isPlaying);
+                    window.__multichartManagerBroadcastReplay(detail);
+                }
+            } catch (_wake) { /* ignore */ }
 
             if (!shouldResumePlay && omTf && typeof omTf.updatePositions === 'function') {
                 try { omTf.updatePositions(); } catch (_eOm) { /* ignore */ }
@@ -23177,7 +23188,12 @@ class Chart {
                                     : null;
                                 const hostBusy = !!(parent
                                     && (parent._timeframeSwitching || parent._pairSwitchLoading));
-                                if ((hostBusy || attempts < 12) && attempts < 120) {
+                                // Wait only while host is busy; a few settle ticks after.
+                                if (hostBusy && attempts < 120) {
+                                    setTimeout(waitMirror, 50);
+                                    return;
+                                }
+                                if (!hostBusy && attempts < 6) {
                                     setTimeout(waitMirror, 50);
                                     return;
                                 }
