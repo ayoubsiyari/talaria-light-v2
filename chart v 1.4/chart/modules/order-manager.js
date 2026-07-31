@@ -1570,10 +1570,26 @@ class OrderManager {
         if (!this._orderExecutionSeriesByFileId) this._orderExecutionSeriesByFileId = new Map();
         const fileId = String(ch.currentFileId);
         const perFile = this._orderExecutionSeriesByFileId.get(fileId) || new Map();
-        perFile.set(timeframe, { cadenceMs, series });
+        // Keep a playhead window only — retaining the full master per TF × file
+        // duplicated the session in order-manager after every hot-swap.
+        const RETAIN_CAP = 4000;
+        let keep = series;
+        if (series.length > RETAIN_CAP) {
+            const playhead = Number.isFinite(rs.currentIndex)
+                ? Math.max(0, Math.min(rs.currentIndex, series.length - 1))
+                : series.length - 1;
+            const start = Math.max(0, Math.min(playhead - 500, series.length - RETAIN_CAP));
+            keep = series.slice(start, Math.min(series.length, start + RETAIN_CAP));
+        }
+        perFile.set(timeframe, { cadenceMs, series: keep });
+        // One TF per file is enough for fill ownership (finest cadence wins).
+        while (perFile.size > 2) {
+            const oldestTf = perFile.keys().next().value;
+            perFile.delete(oldestTf);
+        }
         this._orderExecutionSeriesByFileId.delete(fileId);
         this._orderExecutionSeriesByFileId.set(fileId, perFile);
-        while (this._orderExecutionSeriesByFileId.size > 8) {
+        while (this._orderExecutionSeriesByFileId.size > 4) {
             const oldest = this._orderExecutionSeriesByFileId.keys().next().value;
             this._orderExecutionSeriesByFileId.delete(oldest);
         }

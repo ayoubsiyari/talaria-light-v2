@@ -2453,9 +2453,21 @@ class ReplaySystem {
         this.autoScrollEnabled = true;
         this.userHasPanned = false;
         
-        // Store full datasets
-        this.fullRawData = [...this.chart.rawData];
-        this.fullData = [...this.chart.data];
+        // Same-pair peers may share by ref; host keeps its own array so tip/COW
+        // cannot blank the live series. fullData stays null (resample owns display).
+        {
+            const ch = this.chart;
+            const forceClone = typeof window !== 'undefined'
+                && window.__TALARIA_DISABLE_M19_SHARE_HOST_MASTER_REF_V1 === true;
+            const share = !forceClone
+                && ch
+                && typeof ch._shouldShareHostMasterByRef === 'function'
+                && ch._shouldShareHostMasterByRef();
+            this.fullRawData = (share && Array.isArray(ch.rawData))
+                ? ch.rawData
+                : [...ch.rawData];
+            this.fullData = null;
+        }
         this.rawTimeframe = this.detectRawTimeframeFromData(this.fullRawData);
         this._fullRawDataMatchesTF = false;
         
@@ -3140,9 +3152,20 @@ class ReplaySystem {
             this.sessionStartIndex = 0;
         }
         
-        // Store full datasets
-        this.fullRawData = [...this.chart.rawData];
-        this.fullData = [...this.chart.data];
+        // Same-pair peers share; host clones. See candle-click enter path.
+        {
+            const ch = this.chart;
+            const forceClone = typeof window !== 'undefined'
+                && window.__TALARIA_DISABLE_M19_SHARE_HOST_MASTER_REF_V1 === true;
+            const share = !forceClone
+                && ch
+                && typeof ch._shouldShareHostMasterByRef === 'function'
+                && ch._shouldShareHostMasterByRef();
+            this.fullRawData = (share && Array.isArray(ch.rawData))
+                ? ch.rawData
+                : [...ch.rawData];
+            this.fullData = null;
+        }
         this.rawTimeframe = this.detectRawTimeframeFromData(this.fullRawData);
         this._fullRawDataMatchesTF = false;
         
@@ -3770,7 +3793,20 @@ class ReplaySystem {
             || this._timeframeChanging
             || !!this._tfSwitchSkipHeavyIndicators;
         if (forceFull) {
-            chart.rawData = master.slice(0, end);
+            let owned = chart.rawData;
+            if (Array.isArray(owned) && owned !== master && owned.length >= end
+                && Number(owned[0]?.t) === Number(master[0]?.t)) {
+                owned.length = end;
+                if (end > 0 && owned[end - 1] !== master[end - 1]) {
+                    const src = master[end - 1];
+                    owned[end - 1] = {
+                        t: src.t, o: src.o, h: src.h, l: src.l, c: src.c, v: src.v,
+                    };
+                }
+                chart.rawData = owned;
+            } else {
+                chart.rawData = master.slice(0, end);
+            }
             chart.data = chart.resampleData(chart.rawData, chart.currentTimeframe);
             return 'full';
         }
@@ -3784,7 +3820,13 @@ class ReplaySystem {
         const added = prefixOk ? (end - raw.length) : -1;
 
         if (!prefixOk || added < 0 || added > 64) {
-            chart.rawData = master.slice(0, end);
+            if (Array.isArray(raw) && raw !== master && raw.length > end
+                && Number(raw[0]?.t) === Number(master[0]?.t)) {
+                raw.length = end;
+                chart.rawData = raw;
+            } else {
+                chart.rawData = master.slice(0, end);
+            }
             chart.data = chart.resampleData(chart.rawData, chart.currentTimeframe);
             return 'full';
         }
@@ -6279,10 +6321,20 @@ class ReplaySystem {
         if (!chart || !animatedCandle) return false;
         const formTs = Number(animatedCandle.t);
         if (!Number.isFinite(formTs)) return false;
-        const raw = chart.rawData;
+        let raw = chart.rawData;
         const data = chart.data;
         if (!Array.isArray(raw) || !raw.length) return false;
         if (!Array.isArray(data) || !data.length) return false;
+
+        // COW when display series aliases the shared master (host/store/peer share).
+        // Detach array identity ONLY — never shorten to currentIndex. A stale
+        // playhead (0 / desync) previously truncated the chart to 1 bar and
+        // killed TF + symbol UI across multichart.
+        if (raw === this.fullRawData
+            || (chart._panelFullRawData && raw === chart._panelFullRawData)) {
+            raw = raw.slice();
+            chart.rawData = raw;
+        }
 
         const tip = {
             t: formTs,
@@ -6299,17 +6351,33 @@ class ReplaySystem {
         if (!Number.isFinite(lastRawT)) return false;
 
         if (Math.abs(lastRawT - formTs) < 1000) {
-            lastRaw.o = tip.o;
-            lastRaw.h = tip.h;
-            lastRaw.l = tip.l;
-            lastRaw.c = tip.c;
-            lastRaw.v = tip.v;
+            // Also COW the tip bar object if it still aliases the master tip.
+            const masterTip = Array.isArray(this.fullRawData)
+                ? this.fullRawData[this.fullRawData.length - 1]
+                : null;
+            if (lastRaw === masterTip) {
+                const owned = {
+                    t: tip.t, o: tip.o, h: tip.h, l: tip.l, c: tip.c, v: tip.v,
+                };
+                raw[raw.length - 1] = owned;
+            } else {
+                lastRaw.o = tip.o;
+                lastRaw.h = tip.h;
+                lastRaw.l = tip.l;
+                lastRaw.c = tip.c;
+                lastRaw.v = tip.v;
+            }
         } else if (lastRawT < formTs) {
             // First tick of a new forming raw bar — append tip once.
             // If tip is more than one coarse step behind, fall back to slice path
             // so we never runaway-append during seek / desync.
             const gapMs = formTs - lastRawT;
             if (gapMs > 24 * 60 * 60 * 1000) return false;
+            // Never extend past playhead+1 relative to master length.
+            if (Array.isArray(this.fullRawData)
+                && raw.length > this.fullRawData.length + 1) {
+                return false;
+            }
             raw.push(tip);
         } else {
             return false;
@@ -6497,11 +6565,24 @@ class ReplaySystem {
             && this.currentIndex - this._lastMasterCapAtIndex < 250) {
             return;
         }
-        const before = this.fullRawData.length;
-        const trimmed = pipeline.capReplayFullRawData(this.fullRawData, this);
+        const prevMaster = this.fullRawData;
+        const before = prevMaster.length;
+        const trimmed = pipeline.capReplayFullRawData(prevMaster, this);
         if (!Array.isArray(trimmed) || trimmed.length >= before) return;
         this.fullRawData = trimmed;
         this._lastMasterCapAtIndex = this.currentIndex;
+        // Keep panel master / store aliases from retaining the uncapped array.
+        const chart = this.chart;
+        if (chart) {
+            if (chart._panelFullRawData === prevMaster
+                || chart._panelFullRawData === trimmed) {
+                chart._panelFullRawData = trimmed;
+            } else if (Array.isArray(chart._panelFullRawData)
+                && chart._panelFullRawData.length > trimmed.length + 500
+                && typeof chart._capPanelFullRawDataInPlace === 'function') {
+                try { chart._capPanelFullRawDataInPlace(); } catch (_) { /* ignore */ }
+            }
+        }
         // Force tip rebuild against new master prefix.
         if (this.chart.dataPipeline && typeof this.chart.dataPipeline.invalidateResampleCache === 'function') {
             try { this.chart.dataPipeline.invalidateResampleCache(); } catch (_) { /* ignore */ }
@@ -8234,9 +8315,30 @@ class ReplaySystem {
             }
             const tp = this.tickProgress || 0;
             if (!tipMutated) {
-                const sliced = frd.slice(0, targetIdx);
-                sliced.push(animatedCandle);
-                chart.rawData = sliced;
+                // Reuse owned rawData buffer when prefix matches — avoid frd.slice
+                // every failed tip tick (multi-MB alloc × tick rate × panels).
+                let owned = chart.rawData;
+                const canReuse = Array.isArray(owned)
+                    && owned !== frd
+                    && owned.length > 0
+                    && owned.length <= targetIdx + 1
+                    && Number(owned[0]?.t) === Number(frd[0]?.t)
+                    && (owned.length <= 1
+                        || Number(owned[Math.min(owned.length, targetIdx) - 1]?.t)
+                            === Number(frd[Math.min(owned.length, targetIdx) - 1]?.t));
+                if (canReuse) {
+                    if (owned.length < targetIdx) {
+                        for (let i = owned.length; i < targetIdx; i++) owned.push(frd[i]);
+                    } else if (owned.length > targetIdx) {
+                        owned.length = targetIdx;
+                    }
+                    if (owned.length === targetIdx) owned.push(animatedCandle);
+                    else owned[owned.length - 1] = animatedCandle;
+                } else {
+                    owned = frd.slice(0, targetIdx);
+                    owned.push(animatedCandle);
+                    chart.rawData = owned;
+                }
 
                 if (chart.data && chart.data.length > 0 && tp > 1) {
                     const last = chart.data[chart.data.length - 1];
@@ -8245,7 +8347,7 @@ class ReplaySystem {
                     last.c = animatedCandle.c;
                     last.v = animatedCandle.v;
                 } else {
-                    chart.data = chart.resampleData(sliced, chart.currentTimeframe);
+                    chart.data = chart.resampleData(owned, chart.currentTimeframe);
                     // During forming-candle animation, trim collapses the partial bar on
                     // coarse TFs (15m+) back to the static playhead — skip until complete.
                     if (typeof chart._trimLastDataBarToReplayPlayhead === 'function'
@@ -9142,7 +9244,14 @@ class ReplaySystem {
         if (!pc || !Array.isArray(master) || !master.length) return 'full';
         const end = Math.max(1, Math.min(sliceEnd | 0, master.length));
         if (!_m19ReplayTipUpdateEnabled()) {
-            pc.rawData = master.slice(0, end);
+            let owned = pc.rawData;
+            if (Array.isArray(owned) && owned !== master && owned.length >= end
+                && Number(owned[0]?.t) === Number(master[0]?.t)) {
+                owned.length = end;
+                pc.rawData = owned;
+            } else {
+                pc.rawData = master.slice(0, end);
+            }
             pc.data = pc.resampleData(pc.rawData, pc.currentTimeframe);
             return 'full';
         }
@@ -9154,7 +9263,13 @@ class ReplaySystem {
             && Number(raw[raw.length - 1]?.t) === Number(master[raw.length - 1]?.t);
         const added = prefixOk ? (end - raw.length) : -1;
         if (!prefixOk || added < 0 || added > 64) {
-            pc.rawData = master.slice(0, end);
+            if (Array.isArray(raw) && raw !== master && raw.length > end
+                && Number(raw[0]?.t) === Number(master[0]?.t)) {
+                raw.length = end;
+                pc.rawData = raw;
+            } else {
+                pc.rawData = master.slice(0, end);
+            }
             pc.data = pc.resampleData(pc.rawData, pc.currentTimeframe);
             return 'full';
         }

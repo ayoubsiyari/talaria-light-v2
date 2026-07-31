@@ -1174,16 +1174,25 @@ class Chart {
         // flipping between recently-viewed timeframes / pairs is instant (no
         // refetch). The user pays the network cost ONCE per instrument; coming
         // back reuses the cached payload. Memory is bounded by the LRU caps below.
-        this._smartCacheTtlMs = 900000; // 15 min (was 120s — too short to survive a browse)
-        this._smartCacheMaxEntries = 48; // /smart|/bars|/candles payloads across pairs+TFs
+        this._smartCacheTtlMs = 600000; // 10 min warm revisit (was 15 — tighter RAM)
+        this._smartCacheMaxEntries = 24; // /smart|/bars|/candles payloads across pairs+TFs
         /** How many distinct fileIds (pairs) to retain resampled TF data for on switch. */
-        this._maxCachedFileIds = 6;
+        this._maxCachedFileIds = 4;
         /** Per fileId → Map<tf, { rawData, data, cursors, nativeRawFetchTf }> for instant TF revisit */
         this._tfDataCache = new Map();
         this._tfDataCacheMaxPerFile = 5;
         /** Backtest-only TF cache (session-end anchored); hot-swaps replay without exit/enter */
         this._btTfDataCache = new Map();
         this._btTfDataCacheMaxPerFile = 8;
+        // In-proc peers: smaller caches than host, but not so tiny that TF/symbol
+        // revisit fails and leaves empty tiles.
+        if (this._multichartInProc || (this._multichartPanelId && this._multichartPanelId !== 'A')) {
+            this._smartCacheTtlMs = 300000;
+            this._smartCacheMaxEntries = 12;
+            this._maxCachedFileIds = 3;
+            this._tfDataCacheMaxPerFile = 3;
+            this._btTfDataCacheMaxPerFile = 3;
+        }
         /** Native resolution of rawData from the last server fetch (used for client-resample gate) */
         this._nativeRawFetchTf = null;
         this._sessionStateSaveDebounceMs = 4000;
@@ -2621,6 +2630,65 @@ class Chart {
         return !!this._multichartInProc;
     }
 
+    /**
+     * Same-pair peers should share host/store master arrays by reference.
+     * Cloning 1m masters (often 100k–6M bars) per tile B/C/D is the dominant
+     * multichart RAM multiplier. Kill-switch:
+     *   window.__TALARIA_DISABLE_M19_SHARE_HOST_MASTER_REF_V1 = true
+     */
+    _shouldShareHostMasterByRef() {
+        try {
+            if (typeof window !== 'undefined'
+                && window.__TALARIA_DISABLE_M19_SHARE_HOST_MASTER_REF_V1 === true) {
+                return false;
+            }
+        } catch (_) { /* ignore */ }
+        if (!this._isMultichartEmbedPanel()) return false;
+        if (typeof this._isIndependentMultichartPair === 'function'
+            && this._isIndependentMultichartPair()) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Cap independent-panel master so merges cannot grow to full-session size.
+     * Keeps playhead context via the same policy as capReplayFullRawData.
+     */
+    _capPanelFullRawDataInPlace() {
+        try {
+            if (typeof window !== 'undefined'
+                && window.__TALARIA_DISABLE_M19_PANEL_MASTER_CAP_V1 === true) {
+                return;
+            }
+        } catch (_) { /* ignore */ }
+        // Same-pair peers share host/store masters — capping here detached a short
+        // local copy and broke TF switches / symbol paint on B/C/D.
+        if (typeof this._shouldShareHostMasterByRef === 'function'
+            && this._shouldShareHostMasterByRef()) {
+            return;
+        }
+        const arr = this._panelFullRawData;
+        if (!Array.isArray(arr) || arr.length < 6000) return;
+        const pipeline = this.dataPipeline;
+        if (!pipeline || typeof pipeline.capReplayFullRawData !== 'function') {
+            // Soft fallback when pipeline missing: keep last 8k.
+            this._panelFullRawData = arr.slice(arr.length - 8000);
+            return;
+        }
+        const rs = this.replaySystem || {
+            currentIndex: arr.length - 1,
+            replayTimestamp: Number(arr[arr.length - 1] && arr[arr.length - 1].t),
+            sessionStartIndex: 0,
+        };
+        const trimmed = pipeline.capReplayFullRawData(arr, rs);
+        if (!Array.isArray(trimmed) || trimmed.length >= arr.length) return;
+        this._panelFullRawData = trimmed;
+        if (this.replaySystem && this.replaySystem.fullRawData === arr) {
+            this.replaySystem.fullRawData = trimmed;
+        }
+    }
+
     _ensureMcDiag() {
         if (this._mcDiag) return this._mcDiag;
         this._mcDiag = {
@@ -2705,6 +2773,10 @@ class Chart {
      */
     _ensureMultichartEmbedOhlcLegend() {
         if (!this._isMultichartEmbedPanel()) return;
+        // In-proc peers already have suffixed OHLC DOM from MultichartGrid
+        // (chartSymbol1…). Never touch the host #ohlcInfo / #chartWrapper —
+        // that wiped symbol/TF UI for the whole multichart page.
+        if (this._isMultichartInProcPanel && this._isMultichartInProcPanel()) return;
         try {
             const styleId = 'multichart-embed-ohlc-style';
             if (!document.getElementById(styleId)) {
@@ -3207,8 +3279,11 @@ class Chart {
 
     /** Build the store singleton. Kept self-contained (no chart `this` closure). */
     _createSharedBarStore() {
-        const MAX_FILES = 12;
-        const MAX_BARS_PER_TF = 200000;
+        // 200k×many TFs×files was a silent RAM bomb across multichart sessions.
+        // Keep a playhead-scale window per TF; peers share refs (no per-panel clone).
+        const MAX_FILES = 6;
+        const MAX_TFS_PER_FILE = 4;
+        const MAX_BARS_PER_TF = 40000;
         const files = new Map(); // fileId -> { tfs:Map(tf->{bars,cursors,updatedAt}), lru }
         let lruSeq = 0;
 
@@ -3254,12 +3329,27 @@ class Chart {
                 if (!f) { f = { tfs: new Map(), lru: ++lruSeq }; files.set(id, f); }
                 f.lru = ++lruSeq;
                 const prev = f.tfs.get(key);
-                const mergedBars = prev ? unionByTime(prev.bars, bars) : bars.slice();
+                let mergedBars = prev ? unionByTime(prev.bars, bars) : (
+                    bars.length > MAX_BARS_PER_TF
+                        ? bars.slice(bars.length - MAX_BARS_PER_TF)
+                        : bars.slice()
+                );
                 f.tfs.set(key, {
                     bars: mergedBars,
                     cursors: cursors || (prev && prev.cursors) || null,
                     updatedAt: Date.now(),
                 });
+                // Evict least-recent TFs on this file (keep newest MAX_TFS_PER_FILE).
+                while (f.tfs.size > MAX_TFS_PER_FILE) {
+                    let oldestTf = null;
+                    let oldestAt = Infinity;
+                    for (const [tf, e] of f.tfs) {
+                        const at = e && e.updatedAt != null ? e.updatedAt : 0;
+                        if (at < oldestAt) { oldestAt = at; oldestTf = tf; }
+                    }
+                    if (oldestTf == null) break;
+                    f.tfs.delete(oldestTf);
+                }
                 evict();
             },
             /**
@@ -3352,10 +3442,12 @@ class Chart {
             const picked = store.pick(String(fileId), requestTimeframe || this.currentTimeframe || '1m');
             if (!picked || !Array.isArray(picked.bars) || picked.bars.length === 0) return null;
             const bars = picked.bars;
+            // Own a copy for the panel — aliasing the store let tip/cap mutate
+            // shared bars and blank every tile.
             this._panelFullRawData = bars.slice();
             const c = picked.cursors || {};
             return {
-                candles: bars,
+                candles: this._panelFullRawData,
                 total: Number.isFinite(c.total) ? c.total : bars.length,
                 returned: bars.length,
                 first_cursor: bars[0] && bars[0].t,
@@ -3425,7 +3517,8 @@ class Chart {
             ? prs.fullRawData
             : null;
         if (!master || master.length === 0) return false;
-        this._panelFullRawData = master.slice();
+        // Same-pair: share host master (no N× clone). Independent pairs never reach here.
+        this._panelFullRawData = this._shouldShareHostMasterByRef() ? master : master.slice();
         return true;
     }
 
@@ -3886,6 +3979,13 @@ class Chart {
         this.data = parent.data;
         if (Number.isFinite(parent.totalCandles)) this.totalCandles = parent.totalCandles;
         if (parent._serverCursors) this._serverCursors = { ...parent._serverCursors };
+        // Keep peer legend/symbol in lockstep with host (was stuck on "CHART").
+        if (parent.currentSymbol) {
+            this.currentSymbol = parent.currentSymbol;
+        }
+        if (parent.currentFileId != null) {
+            this.currentFileId = parent.currentFileId;
+        }
 
         const prs = parent.replaySystem;
         if (Array.isArray(parent._panelFullRawData)) {
@@ -3896,6 +3996,13 @@ class Chart {
 
         this._commitTimeframeChange(tf);
         this._nativeRawFetchTf = parent._nativeRawFetchTf || tf;
+        if (typeof this.updateChartOHLCSymbol === 'function' && this.currentSymbol) {
+            try { this.updateChartOHLCSymbol(this.currentSymbol); } catch (_sym) { /* ignore */ }
+        }
+        if (Array.isArray(this.data) && this.data.length
+            && typeof this.updateOHLCFromCandle === 'function') {
+            try { this.updateOHLCFromCandle(this.data[this.data.length - 1]); } catch (_ohlc) { /* ignore */ }
+        }
         const replay = this.replaySystem;
         if (replay && prs?.isActive) {
             replay.isActive = true;
@@ -5756,8 +5863,14 @@ class Chart {
         replay.animatingCandle = null;
         replay.tickProgress = 0;
         replay.tickElapsedMs = 0;
-        replay.fullRawData = [...seedSource];
-        replay.fullData = Array.isArray(this.data) ? [...this.data] : null;
+        // Same-pair peers / already-owned masters: share by ref. Cloning here was
+        // the #1 multichart RAM multiplier (fullRawData × panels).
+        const shareRef = this._shouldShareHostMasterByRef()
+            || seedSource === this.rawData
+            || seedSource === this._panelFullRawData;
+        replay.fullRawData = shareRef ? seedSource : seedSource.slice();
+        // fullData is redundant with display resample — drop the second clone.
+        replay.fullData = null;
         replay.rawTimeframe = this._nativeRawFetchTf || this.currentTimeframe;
         replay._fullRawDataMatchesTF = false;
         replay.tickPathCache = {};
@@ -5788,6 +5901,8 @@ class Chart {
         }
         this._trimFileIdCacheLru(this._tfDataCache);
         this._trimFileIdCacheLru(this._btTfDataCache);
+        // Do NOT clearFile on the shared bar store here — peers may still be
+        // booting/mirroring that fileId; LRU eviction handles growth.
         this._ensureReplayDataGeneration = (this._ensureReplayDataGeneration || 0) + 1;
         this._ensureReplayDataInflight = null;
     }
@@ -6214,9 +6329,10 @@ class Chart {
             : 0;
         if (idx < 0) idx = 0;
         idx = Math.min(idx, master.length - 1);
+        // One truncated array shared by panel master + replay (was 2× clone).
         const truncated = master.slice(0, idx + 1);
-        this._panelFullRawData = truncated.slice();
-        rs.fullRawData = truncated.slice();
+        this._panelFullRawData = truncated;
+        rs.fullRawData = truncated;
         rs.currentIndex = idx;
         const rawBar = truncated[idx];
         rs.replayTimestamp = (rawBar && Number.isFinite(rawBar.t)) ? rawBar.t : ts;
@@ -6287,6 +6403,7 @@ class Chart {
             if (b && Number.isFinite(b.t)) byT.set(b.t, b);
         }
         this._panelFullRawData = Array.from(byT.values()).sort((a, b) => a.t - b.t);
+        this._capPanelFullRawDataInPlace();
         return this._panelFullRawData;
     }
 
@@ -28726,10 +28843,34 @@ class Chart {
             if (this.replaySystem) {
                 try {
                     this.replaySystem.fullRawData = null;
+                    this.replaySystem.fullData = null;
                     this.replaySystem.isActive = false;
                     this.replaySystem.isPlaying = false;
                 } catch (_rs) { /* ignore */ }
             }
+            // Caches previously survived destroy() → N peer Charts × warm Maps = leak.
+            if (this._btTfDataCache && typeof this._btTfDataCache.clear === 'function') {
+                this._btTfDataCache.clear();
+            }
+            if (this._tfDataCache && typeof this._tfDataCache.clear === 'function') {
+                this._tfDataCache.clear();
+            }
+            if (this._smartPrefetchCache && typeof this._smartPrefetchCache.clear === 'function') {
+                this._smartPrefetchCache.clear();
+            }
+            if (this.loadedRanges && typeof this.loadedRanges.clear === 'function') {
+                this.loadedRanges.clear();
+            }
+            if (this._barsInflight && typeof this._barsInflight.clear === 'function') {
+                this._barsInflight.clear();
+            }
+            if (this.orderManager && this.orderManager._orderExecutionSeriesByFileId) {
+                try { this.orderManager._orderExecutionSeriesByFileId.clear(); } catch (_om) { /* ignore */ }
+            }
+            if (this.indicators && this.indicators.data) {
+                this.indicators.data = {};
+            }
+            try { this._m19iIndState = null; } catch (_ind) { /* ignore */ }
         } catch (_) {}
         try {
             if (this.ctx && this.canvas) {

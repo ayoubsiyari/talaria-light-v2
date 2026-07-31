@@ -2999,8 +2999,14 @@
         const perCandle = [];
         const tz = params.sessionTimezone || 'Etc/UTC';
         const sessionDefs = buildSessionBoxRuntimeDefs(params);
+        const n = Array.isArray(data) ? data.length : 0;
+        // Cap O(bars) nested arrays — uncapped × N multichart panels blew heap.
+        // Keep index alignment: empty stubs for dropped head bars.
+        const MAX_SESSION_BARS = 8000;
+        const start = n > MAX_SESSION_BARS ? n - MAX_SESSION_BARS : 0;
+        for (let i = 0; i < start; i++) perCandle.push(null);
 
-        for (let i = 0; i < data.length; i++) {
+        for (let i = start; i < n; i++) {
             const dec = sessionWallDecimal(data[i].t, tz);
             const candleSessions = [];
             for (let d = 0; d < sessionDefs.length; d++) {

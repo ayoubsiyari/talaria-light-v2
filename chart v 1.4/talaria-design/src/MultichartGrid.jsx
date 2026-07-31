@@ -982,8 +982,21 @@ function buildInProcPanelDom(cellEl, panelId) {
     svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:10;";
 
     const ohlcInfo = document.createElement("div");
-    ohlcInfo.className = "ohlc-info";
+    ohlcInfo.className = "ohlc-info ohlc-legend-ready";
     ohlcInfo.id = `ohlcInfo${panelIndex}`;
+    ohlcInfo.style.cssText = [
+        "position:absolute",
+        "top:8px",
+        "left:10px",
+        "z-index:25",
+        "display:flex",
+        "flex-direction:column",
+        "gap:3px",
+        "font-size:11px",
+        "color:#d1d4dc",
+        "pointer-events:none",
+        "max-width:min(560px,calc(100% - 96px))",
+    ].join(";");
     ohlcInfo.innerHTML = `
         <div class="ohlc-header">
             <div class="ohlc-symbol-block" style="position:relative;display:flex;align-items:center;gap:4px;">

@@ -527,7 +527,27 @@ class ScreenshotManager {
         const existingPreview = document.getElementById('chartScreenshotPreviewModal');
         if (existingPreview) existingPreview.remove();
 
-        const dataUrl = canvas.toDataURL('image/png');
+        // Prefer blob URL over PNG dataURL — multichart composites are tens of MB
+        // as base64 and stick in the heap until GC after modal close.
+        let previewObjectUrl = null;
+        const image = document.createElement('img');
+        image.alt = 'Chart screenshot preview';
+        image.style.cssText = 'max-width:100%; max-height:62vh; border-radius:10px; border:1px solid #22324a; box-shadow: 0 10px 30px rgba(0,0,0,0.35);';
+        const assignPreviewSrc = () => {
+            if (typeof canvas.toBlob === 'function') {
+                canvas.toBlob((blob) => {
+                    if (!blob) {
+                        image.src = canvas.toDataURL('image/png');
+                        return;
+                    }
+                    previewObjectUrl = URL.createObjectURL(blob);
+                    image.src = previewObjectUrl;
+                }, 'image/png');
+            } else {
+                image.src = canvas.toDataURL('image/png');
+            }
+        };
+        assignPreviewSrc();
 
         const modal = document.createElement('div');
         modal.id = 'chartScreenshotPreviewModal';
@@ -580,11 +600,6 @@ class ScreenshotManager {
 
         const imageWrap = document.createElement('div');
         imageWrap.style.cssText = 'padding: 16px; overflow:auto; display:flex; justify-content:center; align-items:center; background:#070d18;';
-
-        const image = document.createElement('img');
-        image.src = dataUrl;
-        image.alt = 'Chart screenshot preview';
-        image.style.cssText = 'max-width:100%; max-height:62vh; border-radius:10px; border:1px solid #22324a; box-shadow: 0 10px 30px rgba(0,0,0,0.35);';
         imageWrap.appendChild(image);
 
         const actions = document.createElement('div');
@@ -623,6 +638,11 @@ class ScreenshotManager {
 
         const closeModal = () => {
             document.removeEventListener('keydown', handleEsc);
+            try {
+                if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+            } catch (_) { /* ignore */ }
+            previewObjectUrl = null;
+            try { image.removeAttribute('src'); } catch (_) { /* ignore */ }
             modal.remove();
         };
 

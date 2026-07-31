@@ -102,7 +102,12 @@
                         if (!tf) throw new Error('setTimeframe: missing tf');
                         const fromHost = args.__fromHostFanout === true;
                         if (fromHost) ch._mcIntervalSyncOn = true;
-                        if (typeof ch.setTimeframe !== 'function' || ch.currentTimeframe === tf) {
+                        if (typeof ch.setTimeframe !== 'function') {
+                            return Promise.resolve(null);
+                        }
+                        const hasBars = Array.isArray(ch.data) && ch.data.length > 0;
+                        // TF label already matches but series empty → still remirror.
+                        if (ch.currentTimeframe === tf && hasBars && !fromHost) {
                             return Promise.resolve(null);
                         }
                         // Same-pair host fan-out: prefer mirror after host commit.
@@ -132,8 +137,20 @@
                                     const host = hostChartOf(ch);
                                     const busy = !!(host
                                         && (host._timeframeSwitching || host._pairSwitchLoading));
-                                    if ((busy || n < 12) && n < 120) {
+                                    // Wait while host is busy; otherwise fall through quickly.
+                                    if (busy && n < 120) {
                                         setTimeout(tick, 50);
+                                        return;
+                                    }
+                                    if (!busy && n < 8) {
+                                        setTimeout(tick, 50);
+                                        return;
+                                    }
+                                    // Last resort: setTimeframe (still tagged fanout so
+                                    // chart.js waits/mirrors instead of N× refetch).
+                                    if (ch.currentTimeframe === tf && Array.isArray(ch.data)
+                                        && ch.data.length > 0) {
+                                        resolve(null);
                                         return;
                                     }
                                     ch._mcFromHostFanout = true;
@@ -150,6 +167,9 @@
                                 };
                                 tick();
                             });
+                        }
+                        if (ch.currentTimeframe === tf && hasBars) {
+                            return Promise.resolve(null);
                         }
                         ch._mcFromHostFanout = fromHost;
                         let ret;
